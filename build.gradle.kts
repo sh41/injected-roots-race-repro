@@ -53,6 +53,8 @@ val raceDir = layout.buildDirectory.dir("bundled-race").get().asFile
             useJUnit()
             testClassesDirs = tasks.test.get().testClassesDirs
             classpath = tasks.test.get().classpath
+            // That classpath holds the plugin jar from the test sandbox.
+            dependsOn("prepareTestSandbox")
             filter.includeTestsMatching("*.MarkdownInjectionRaceTest")
             ignoreFailures = true
             outputs.upToDateWhen { false }
