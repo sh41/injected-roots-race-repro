@@ -240,8 +240,5 @@ abstract class BundledTemplateInjectionRaceTest(
     }
 }
 
-/** Velocity: `VtlFileViewProvider`, with VTL as the base root and HTML as the template data root. Bundled in 2026.1.5, not in 2026.3.0.1. */
-class VelocityInjectionRaceTest : BundledTemplateInjectionRaceTest("VTL", "#if(${'$'}name)<b>Hello, ${'$'}name</b>#end")
-
 /** Markdown: `DefaultMarkdownFileViewProvider`, with Markdown as the base root and HTML as the template data root. */
 class MarkdownInjectionRaceTest : BundledTemplateInjectionRaceTest("Markdown", "# Hello <b>name</b>")
