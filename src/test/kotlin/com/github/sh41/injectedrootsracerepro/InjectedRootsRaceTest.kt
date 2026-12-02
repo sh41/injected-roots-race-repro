@@ -178,6 +178,58 @@ class InjectedRootsRaceTest : BasePlatformTestCase() {
 
     fun testDaemonStressBaseLast() = daemonStress("daemon-stress-base-last", base = order.last())
 
+    // ---- what the editor shows: run by the highlightImpact task, not by test ----
+
+    fun testHighlightImpactBaseFirst() = highlightImpact("impact-base-first", base = order.first())
+
+    fun testHighlightImpactBaseLast() = highlightImpact("impact-base-last", base = order.last())
+
+    fun testHighlightImpactOfTheGap() = gapImpact("impact-gap-base-first", base = order.first())
+
+    fun testHighlightImpactOfTheGapBaseLast() = gapImpact("impact-gap-base-last", base = order.last())
+
+    private fun highlightImpact(name: String, base: Language) {
+        injector.base = base
+        val view = EditorView(myFixture, order).apply { install(testRootDisposable) }
+        val counts = view.stress(IMPACT_SECONDS, ::nextRound, { RootAnnotator.seen.clear() }, { RootAnnotator.seen.toSet() })
+        report(name, listOf("base ${base.id}, $IMPACT_SECONDS s") + counts.lines())
+        assertEquals("highlighting passes that left a root out of the editor's warnings, of ${counts.passes}", 0, counts.failing)
+    }
+
+    /** The highlighting gap test, then what the editor shows after its pass, and whether anything but an edit restores it. */
+    private fun gapImpact(name: String, base: Language) {
+        val view = EditorView(myFixture, order).apply { install(testRootDisposable) }
+        injector.base = base
+        myFixture.doHighlighting()
+        val before = view.snapshot()
+        val run = pauseFirstRegistrarAtSecondRoot(base) { highlightOnce() }
+        val after = view.snapshot()
+        view.waitWithoutEdit()
+        val afterWait = view.snapshot()
+        RootAnnotator.seen.clear()
+        myFixture.doHighlighting()
+        val rerunAnnotated = RootAnnotator.seen.toSet()
+        val afterRerun = view.snapshot()
+        nextRound()
+        myFixture.doHighlighting()
+        val afterEdit = view.snapshot()
+        DaemonCodeAnalyzer.getInstance(project).restart(myFixture.file, "repro")
+        view.waitWithoutEdit()
+        val afterRestartAndWait = view.snapshot()
+        report(
+            name,
+            run.describe() + listOf(
+                "before the pause: ${view.describe(before)}",
+                "the pass during the pause ran the annotator on ${ids(run.during)}; after it: ${view.describe(after)}",
+                "after a ${EditorView.WAIT_MS} ms wait with no edit: ${view.describe(afterWait)}",
+                "doHighlighting() with no edit or restart ran the annotator on ${ids(rerunAnnotated)}; after it: ${view.describe(afterRerun)}",
+                "after an edit outside the host and doHighlighting() with no restart: ${view.describe(afterEdit)}",
+                "after a restart and a ${EditorView.WAIT_MS} ms wait: ${view.describe(afterRestartAndWait)}",
+            )
+        )
+        assertEquals("roots with an annotator warning after a pass during the gap; root order ${ids(order)}, base ${base.id}", order, after.annotated)
+    }
+
     private fun daemonStress(name: String, base: Language) {
         injector.base = base
         myFixture.doHighlighting()
@@ -422,6 +474,7 @@ class InjectedRootsRaceTest : BasePlatformTestCase() {
         val STRESS_SECONDS = System.getProperty("repro.stressSeconds")?.toLong() ?: 10L
         val STRESS_THREADS = System.getProperty("repro.stressThreads")?.toInt() ?: 8
         val DAEMON_SECONDS = System.getProperty("repro.daemonSeconds")?.toLong() ?: 10L
+        val IMPACT_SECONDS = System.getProperty("repro.impactSeconds")?.toLong() ?: 60L
 
         fun ids(languages: Collection<Language>): String = languages.joinToString(prefix = "[", postfix = "]") { it.id }
 
