@@ -174,8 +174,12 @@ class InjectedRootsRaceTest : BasePlatformTestCase() {
 
     fun testStressBaseLast() = stress("stress-base-last", base = order.last(), serialise = false)
 
-    fun testDaemonStressBaseFirst() {
-        injector.base = order.first()
+    fun testDaemonStressBaseFirst() = daemonStress("daemon-stress-base-first", base = order.first())
+
+    fun testDaemonStressBaseLast() = daemonStress("daemon-stress-base-last", base = order.last())
+
+    private fun daemonStress(name: String, base: Language) {
+        injector.base = base
         myFixture.doHighlighting()
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(DAEMON_SECONDS)
         var passes = 0
@@ -204,9 +208,9 @@ class InjectedRootsRaceTest : BasePlatformTestCase() {
             previous = current
         }
         report(
-            "daemon-stress-base-first",
+            name,
             listOf(
-                "base ${order.first().id}, $DAEMON_SECONDS s",
+                "base ${base.id}, $DAEMON_SECONDS s",
                 "passes $passes, passes with a root not annotated $failing, first at pass ${first ?: "-"}",
                 "roots not annotated: $missingSets",
                 "injections of the host per pass (count: passes): $injectionsPerPass",
