@@ -93,6 +93,32 @@ The gap tests make the same check deterministically: thread A is paused between 
 [ighp-factory-empty]: https://github.com/JetBrains/intellij-community/blob/dfb83d3bd4a493e25e55aa051aa0293667e72072/platform/analysis-impl/src/com/intellij/codeInsight/daemon/impl/InjectedGeneralHighlightingPassFactory.java#L36-L38
 [lip-factory-empty]: https://github.com/JetBrains/intellij-community/blob/dfb83d3bd4a493e25e55aa051aa0293667e72072/platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/LocalInspectionsPassFactory.java#L34-L36
 
+## Why the bundled daemon test rarely misses
+
+```shell
+./gradlew gapProbe -Prepro.probeSizes=1,30,300,3000 -Prepro.probeSeconds=60
+```
+
+[`MarkdownGapProbeTest`][test-probe] injects `// language=Markdown` into a literal of `# Hello ` followed by N inline tags (`<b>name1</b> <b>name2</b> ...`), for each N in `repro.probeSizes`. For each size it first runs two timed loops, 3 s each. In both, one thread injects the freshly invalidated literal while another polls the host's published injected documents for a file without its HTML root. The first loop polls with no lock, as `InjectedGeneralHighlightingPass` reads them. The second polls holding `ourInjectionPsiLock`, as a second registrar's merge does. Then it runs the daemon stress for `repro.probeSeconds` (default 10). A second injector, which injects nothing, records which threads inject the host in each pass. In a base-last JVM it reports the first size's loops and stops. Its report is `build/gap-probe/gap-probe.txt`; `test` and `bundledRace` do not run it.
+
+Measured on 2026.3.1 in 10 JVMs, 5 of them base-first:
+
+| tags | literal | published file seen without HTML, no lock: median | the same, holding the lock: rounds | daemon at 60 s, base first: passes missing a root |
+|---|---|---|---|---|
+| 1 | 20 chars | 41-51 µs, in nearly every round | 7 of 658 | 0 of 3,309 (2 JVMs) |
+| 10 | 138 | 51-52 µs | 2 of 541 | 0 of 3,123 (2 JVMs) |
+| 30 | 418 | 18-21 µs | 17 of 2,541 | 5 of 5,689 (4 JVMs, 2 with a miss) |
+| 100 | 1,399 | 29-48 µs | 10 of 2,153 | 1 of 2,481 (2 JVMs) |
+| 300 | 4,399 | 95 µs | 3 of 1,138 | 1 of 1,966 (2 JVMs) |
+| 1,000 | 14,900 | 332 µs | 2 of 306 | not run at 60 s; 0 of 85 at 10 s |
+| 3,000 | 46,900 | 916-940 µs | 3 of 342 | 0 of 452 (2 JVMs) |
+
+At 10 s per size, in one base-first JVM, 1, 100 and 1,000 tags missed in 0 of 261, 126 and 85 passes. In every daemon pass two or three threads injected the host (`InjectedGeneralHighlightingPass`, `LineMarkersPass` and one with no pass on its stack), their first calls a median 0.8 to 1.9 ms apart. In base-last JVMs neither loop ever saw a file without its HTML root.
+
+A larger HTML root keeps the published file incomplete for longer, up to almost 1 ms at 46,900 characters. But a second registrar sees it only if it takes the lock in the step between the first registrar's two lock blocks, and that step does not grow: a reader holding the lock saw the incomplete file in at most 2.2% of rounds at any size. The daemon count does not follow the lock-free window, and no literal tried gave a miss in most base-first JVMs.
+
+[test-probe]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/MarkdownGapProbeTest.kt
+
 ## Summary
 
 **Symptom.** When two threads inject the same host at once, and the injected language's view provider has more than one root (a `TemplateLanguageFileViewProvider`), one thread can get back an injected file whose view provider has only some of its roots: `viewProvider.getPsi(language)` returns `null` for the others, and `getAllFiles()` leaves them out. A highlighting pass that gets such a file runs no annotator on the missing roots, so that pass's results lack their highlighting. The file is complete again once the first thread finishes. In the [Elixir plugin](https://github.com/intellij-elixir/intellij-elixir) this shows up as rare CI flakes: a template sigil's injected Elixir gets no annotator run although the injection itself ran.
