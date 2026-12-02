@@ -11,7 +11,8 @@ dependencies {
 
     // IntelliJ Platform Gradle Plugin Dependencies Extension - read more: https://plugins.jetbrains.com/docs/intellij/tools-intellij-platform-gradle-plugin-dependencies-extension.html
     intellijPlatform {
-        intellijIdea("2026.3.0.1")
+        // IntelliJ IDEA 2026.3.1
+        intellijIdea("263.8311.100")
         // From 2026.3, XML PSI is in the bundled XML plugin.
         bundledPlugin("com.intellij.xml")
         // The bundled-code test: IntelliLang's Java comment injection, and Markdown. 2026.3 no longer bundles Velocity.
