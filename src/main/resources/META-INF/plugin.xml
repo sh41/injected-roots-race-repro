@@ -1,0 +1,44 @@
+<!-- Plugin Configuration File. Read more: https://plugins.jetbrains.com/docs/intellij/plugin-configuration-file.html -->
+<idea-plugin>
+    <id>com.github.sh41.injectedrootsracerepro</id>
+    <name>injected-roots-race-repro</name>
+    <vendor>sh41</vendor>
+    <description><![CDATA[
+        <p>Minimal reproduction project for an IntelliJ Platform issue.</p>
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <fileType name="Repro0" language="Repro0" extensions="repro0" fieldName="INSTANCE"
+                  implementationClass="com.github.sh41.injectedrootsracerepro.Repro0FileType"/>
+        <lang.parserDefinition language="Repro0"
+                               implementationClass="com.github.sh41.injectedrootsracerepro.Repro0ParserDefinition"/>
+        <lang.fileViewProviderFactory language="Repro0"
+                                      implementationClass="com.github.sh41.injectedrootsracerepro.ReproFileViewProviderFactory"/>
+        <fileType name="Repro1" language="Repro1" extensions="repro1" fieldName="INSTANCE"
+                  implementationClass="com.github.sh41.injectedrootsracerepro.Repro1FileType"/>
+        <lang.parserDefinition language="Repro1"
+                               implementationClass="com.github.sh41.injectedrootsracerepro.Repro1ParserDefinition"/>
+        <lang.fileViewProviderFactory language="Repro1"
+                                      implementationClass="com.github.sh41.injectedrootsracerepro.ReproFileViewProviderFactory"/>
+        <fileType name="Repro2" language="Repro2" extensions="repro2" fieldName="INSTANCE"
+                  implementationClass="com.github.sh41.injectedrootsracerepro.Repro2FileType"/>
+        <lang.parserDefinition language="Repro2"
+                               implementationClass="com.github.sh41.injectedrootsracerepro.Repro2ParserDefinition"/>
+        <lang.fileViewProviderFactory language="Repro2"
+                                      implementationClass="com.github.sh41.injectedrootsracerepro.ReproFileViewProviderFactory"/>
+        <fileType name="Repro3" language="Repro3" extensions="repro3" fieldName="INSTANCE"
+                  implementationClass="com.github.sh41.injectedrootsracerepro.Repro3FileType"/>
+        <lang.parserDefinition language="Repro3"
+                               implementationClass="com.github.sh41.injectedrootsracerepro.Repro3ParserDefinition"/>
+        <lang.fileViewProviderFactory language="Repro3"
+                                      implementationClass="com.github.sh41.injectedrootsracerepro.ReproFileViewProviderFactory"/>
+        <fileType name="Repro4" language="Repro4" extensions="repro4" fieldName="INSTANCE"
+                  implementationClass="com.github.sh41.injectedrootsracerepro.Repro4FileType"/>
+        <lang.parserDefinition language="Repro4"
+                               implementationClass="com.github.sh41.injectedrootsracerepro.Repro4ParserDefinition"/>
+        <lang.fileViewProviderFactory language="Repro4"
+                                      implementationClass="com.github.sh41.injectedrootsracerepro.ReproFileViewProviderFactory"/>
+    </extensions>
+</idea-plugin>
