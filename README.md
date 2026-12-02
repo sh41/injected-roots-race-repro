@@ -1,6 +1,6 @@
 # A thread can get a multi-root injected file before its other roots are attached
 
-Minimal reproduction for an IntelliJ Platform race, on IntelliJ IDEA 2026.1.5 (`IU-261.27258.48`). Built from the [IntelliJ Platform Plugin Template](https://github.com/JetBrains/intellij-platform-plugin-template). The `2026.3` branch builds the same tests against IntelliJ IDEA 2026.3.0.1 (`IU-263.7307.353`), where they fail the same way; its README gives those results.
+Minimal reproduction for an IntelliJ Platform race, on IntelliJ IDEA 2026.1.5 (`IU-261.27258.48`). Built from the [IntelliJ Platform Plugin Template](https://github.com/JetBrains/intellij-platform-plugin-template). [`main`](../../tree/main) builds the same tests against IntelliJ IDEA 2026.3.1 (`IU-263.8311.100`), the latest release, where they fail the same way; its README gives those results.
 
 ## Reproduce
 
@@ -31,6 +31,37 @@ Only a JVM whose loop order puts the base root, Markdown, first has the gap, and
 
 - **Every run.** The five-root tests choose the base root themselves, so the JVM's order does not matter to them. The two gap tests pause one thread between the registrar's lock blocks, and fail in every run; their two controls pass in every run. `testStressBaseFirst` has failed in every run measured, and `testDaemonStressBaseFirst` in most.
 - **Depending on the JVM's order.** The bundled-code tests cannot choose: the languages are the plugins'. In a JVM that has the base root last, their base-first tests are skipped by a JUnit assumption that names the order and points at `bundledRace`, and their base-last controls run; in a base-first JVM it is the other way round. So a run whose order is wrong for them reports them as skipped, never as passed. Markdown and Velocity each have their own order.
+
+## What the editor shows
+
+```shell
+./gradlew highlightImpact
+```
+
+This runs the four `testHighlightImpact*` tests on the five-root fixture, which `./gradlew test` leaves out. The bundled-code fixture's highlighting misses are too rare to measure this on. The annotator also adds a WARNING with a fixed message, `repro annotator: <root> root`, on one leaf of each root, and a `LocalInspectionTool` registered for every root's language does the same with `repro inspection: <root> root`. After each pass the test reads what the user sees, [`DaemonCodeAnalyzerImpl.getHighlights(document, HighlightSeverity.WARNING, project)`][getHighlights], and the daemon's own state: [`isAllAnalysisFinished(file)`][isAllAnalysisFinished] and [`FileStatusMap.getDirtyTextRange`][getDirtyTextRange] for the injected pass and the inspection pass. After a pass with a root missing it then waits 2 s with no edit, and runs `doHighlighting()` with no edit or restart. During the wait the daemon's update timer is on (tests turn it off), and the editor is the editor tracker's active one: in unit-test mode, 2026.1.5's timer-driven update [highlights only those editors][selected-editors], which a light fixture leaves empty. Then, on alternate failing passes, it either edits outside the host and highlights with no restart, or restarts the daemon and waits. `-Prepro.impactSeconds=` (default 60) sets the length of the two stress tests. Reports go to `build/impact/`, and the task fails on purpose, in the two base-first tests.
+
+Measured in three runs on 2026.1.5, each of which took about 136 s. With the base root first, of 1,680 passes, 46 left a root out of the annotator's or the inspection's warnings. With it last, 0 of 8,467 did. `main` gives the same measurements on 2026.3.1, with the same results.
+
+1. **A missed root's warning vanishes.** In the 18 passes where the annotator missed a root, that root's warning was gone from the markup in all 18. It was never left stale. No pass that annotated every root lost a warning.
+2. **It does not come back on its own.** After all 46 failing passes, `isAllAnalysisFinished` was true and neither pass had a dirty range, as after the 1,634 complete passes. The 2 s wait brought back no warning, and the annotator did not run during it. `doHighlighting()` with no edit brought back none and ran no annotator either. An edit outside the host brought back every annotator warning in 22 of 23 passes, and every inspection warning in 21 of 23. Restarting the daemon and waiting brought back everything in 23 of 23, so the wait does reach the daemon.
+3. **Inspections lose their problem too.** The inspection's warning was missing for a root in 31 passes, in only 3 of which the annotator also missed a root.
+
+The gap tests make the same check deterministically: thread A is paused between the registrar's lock blocks while one pass runs. With the base root first, in each of the three runs, that pass annotated only the base root, and only the base root's annotator and inspection warnings were shown. `isAllAnalysisFinished` was true and neither pass was dirty, after the pass, after the wait and after a `doHighlighting()` with no edit, which ran no annotator. An edit outside the host brought every warning back, except one annotator warning in one run. A restart and a wait brought back everything, in every run. With the base root last, every warning was shown throughout.
+
+**Why, from the platform's source** (2026.1.5). A pass that finishes applies its results to the editor and then marks itself up to date ([`PassExecutorService`][pes-apply]). `markUpToDateIfStillValid` ([`TextEditorHighlightingPass`][mark-up-to-date]) marks it if [`isValid()`][is-valid] holds, and that checks only that the PSI and document stamps are those the pass started with and that the file is valid; nothing checks that the injected file had every root. [`FileStatusMap.markFileUpToDate`][mark-file-up-to-date] then sets that pass's dirty scope to `null` ([L180][set-dirty-null]). With a `null` dirty range, the factories for the injected pass ([`InjectedGeneralHighlightingPassFactory`][ighp-factory-empty]) and the inspection pass ([`LocalInspectionsPassFactory`][lip-factory-empty]) create an `EmptyPass`, so later passes do not run them until an edit or [`restart`][restart] marks the file dirty again.
+
+[getHighlights]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/DaemonCodeAnalyzerImpl.java#L249
+[isAllAnalysisFinished]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/DaemonCodeAnalyzerImpl.java#L664-L675
+[restart]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/DaemonCodeAnalyzerImpl.java#L635
+[selected-editors]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/DaemonCodeAnalyzerImpl.java#L1538-L1539
+[getDirtyTextRange]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/analysis-impl/src/com/intellij/codeInsight/daemon/impl/FileStatusMap.java#L77-L95
+[mark-file-up-to-date]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/analysis-impl/src/com/intellij/codeInsight/daemon/impl/FileStatusMap.java#L163
+[set-dirty-null]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/analysis-impl/src/com/intellij/codeInsight/daemon/impl/FileStatusMap.java#L180
+[pes-apply]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/PassExecutorService.java#L538-L541
+[mark-up-to-date]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/analysis-impl/src/com/intellij/codeHighlighting/TextEditorHighlightingPass.java#L131-L137
+[is-valid]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/analysis-impl/src/com/intellij/codeHighlighting/TextEditorHighlightingPass.java#L99-L117
+[ighp-factory-empty]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/analysis-impl/src/com/intellij/codeInsight/daemon/impl/InjectedGeneralHighlightingPassFactory.java#L41-L42
+[lip-factory-empty]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/LocalInspectionsPassFactory.java#L38-L40
 
 ## Summary
 
@@ -76,6 +107,8 @@ Gradle needs JDK 21. [`mise.toml`](mise.toml) pins JBR 21.0.11, which the figure
 | [`testDaemonStressBaseFirst`][test-daemon-stress] | **fails** in most runs | no pause: edit the host file, then `doHighlighting()`, pass after pass |
 | [`testDaemonStressBaseLast`][test-daemon-stress-last] | passes | its control, with the base root last |
 | [`MarkdownInjectionRaceTest`][test-bundled] and [`VelocityInjectionRaceTest`][test-bundled] | **fail** in JVMs where the base root comes first | [bundled code only](#with-bundled-code-only): the same stress and daemon tests, base first and base last, on a Java string literal under `// language=Markdown` or `// language=VTL`, each skipped in a JVM whose order is the other one, and `testCommentInjectionGivesAMultiRootTemplateFile`, which checks the fixture |
+| [`testHighlightImpactBaseFirst`][test-impact], [`testHighlightImpactBaseLast`][test-impact-last] | base first **fails**; not run by `test` | [what the editor shows](#what-the-editor-shows): the daemon stress test, reading the editor's warnings and the daemon's state after each pass; run by `highlightImpact` |
+| [`testHighlightImpactOfTheGap`][test-impact-gap], [`testHighlightImpactOfTheGapBaseLast`][test-impact-gap-last] | base first **fails**; not run by `test` | the highlighting gap test and its control, then the same reads after the pass, a wait, a pass with no edit, an edit and a restart |
 
 The failures from one run (root order `[Repro2, Repro4, Repro0, Repro1, Repro3]`):
 
@@ -115,7 +148,7 @@ class Host {
 }
 ```
 
-The comment is IntelliLang's: the Java plugin's language-injection module injects the named language into the literal. Markdown's file view provider, `DefaultMarkdownFileViewProvider` in the bundled Markdown plugin, is a `TemplateLanguageFileViewProvider` with two roots, Markdown as the base and HTML as the template data language, so the injected file's view provider is `MultipleRootsInjectedFileViewProvider$Template` with a `MarkdownFile` root and an `HtmlFileImpl` root; `testCommentInjectionGivesAMultiRootTemplateFile` checks that. `VelocityInjectionRaceTest` does the same with `// language=VTL` over `"#if($name)<b>Hello, $name</b>#end"`: the bundled Velocity plugin's `VtlFileViewProvider` gives a `VtlFile` root and an `HtmlFileImpl` root. The build adds the bundled plugins `com.intellij.java`, `org.intellij.plugins.markdown` and `com.intellij.velocity`. 2026.3 no longer bundles Velocity, so on the `2026.3` branch the test runs on Markdown alone.
+The comment is IntelliLang's: the Java plugin's language-injection module injects the named language into the literal. Markdown's file view provider, `DefaultMarkdownFileViewProvider` in the bundled Markdown plugin, is a `TemplateLanguageFileViewProvider` with two roots, Markdown as the base and HTML as the template data language, so the injected file's view provider is `MultipleRootsInjectedFileViewProvider$Template` with a `MarkdownFile` root and an `HtmlFileImpl` root; `testCommentInjectionGivesAMultiRootTemplateFile` checks that. `VelocityInjectionRaceTest` does the same with `// language=VTL` over `"#if($name)<b>Hello, $name</b>#end"`: the bundled Velocity plugin's `VtlFileViewProvider` gives a `VtlFile` root and an `HtmlFileImpl` root. The build adds the bundled plugins `com.intellij.java`, `org.intellij.plugins.markdown` and `com.intellij.velocity`. 2026.3 no longer bundles Velocity, so on `main` the test runs on Markdown alone.
 
 The tests are the stress tests above, on the string literal: 8 threads injecting it at once after each edit (`testStressBaseFirst`), the same with each injection under a test-owned lock (`testStressBaseFirstSerialised`), and `doHighlighting()` after each edit (`testDaemonStressBaseFirst`), with an annotator registered for both roots to record which it ran on. The base root's place in the loop can no longer be chosen, since the language and its template data language are the plugins'. It is the JVM's own `HashSet` order of the two languages, which each report records, so JVMs where it comes last are the control: there `testStressBaseLast` and `testDaemonStressBaseLast` run, and the base-first tests are skipped. [`bundledRace`](#reproduce) runs the Markdown class in several JVMs so that some come out base-first. The deterministic gap tests need a test-owned file class, since their pause is an override of `getViewProvider()`, and have no bundled-code form: no other test-owned code runs between the registrar's lock blocks.
 
@@ -252,3 +285,7 @@ Line links are to 2026.1.5 (`b1b4aca3`) and to `master` at `547df726`. The code 
 [test-daemon-stress]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L177
 [test-daemon-stress-last]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L179
 [test-bundled]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/BundledTemplateInjectionRaceTest.kt
+[test-impact]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L183
+[test-impact-last]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L185
+[test-impact-gap]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L187
+[test-impact-gap-last]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L189
