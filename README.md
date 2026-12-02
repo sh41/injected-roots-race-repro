@@ -1,0 +1,180 @@
+# A thread can get a multi-root injected file before its other roots are attached
+
+Minimal reproduction for an IntelliJ Platform race, on IntelliJ IDEA 2026.1.5 (`IU-261.27258.48`). Built from the [IntelliJ Platform Plugin Template](https://github.com/JetBrains/intellij-platform-plugin-template).
+
+## Summary
+
+**Symptom.** When two threads inject the same host at once, and the injected language's view provider has more than one root (a `TemplateLanguageFileViewProvider`), one thread can get back an injected file whose view provider has only some of its roots: `viewProvider.getPsi(language)` returns `null` for the others, and `getAllFiles()` leaves them out. A highlighting pass that gets such a file runs no annotator on the missing roots, so that pass's results lack their highlighting. The file is complete again once the first thread finishes. In the [Elixir plugin](https://github.com/intellij-elixir/intellij-elixir) this shows up as rare CI flakes: a template sigil's injected Elixir gets no annotator run although the injection itself ran.
+
+**In this repro** (a five-root template language injected into the text of one XML tag; [full results](#results)):
+
+| | base root first in the loop | base root last in the loop |
+|---|---|---|
+| a thread injects while another thread's registrar is paused between two lock blocks | 6 of 6 JVMs: the file has 1 of its 5 roots | 6 of 6 JVMs: every root |
+| a highlighting pass runs while another thread's registrar is paused there | 6 of 6 JVMs: the annotator runs on 1 of the 5 roots | 6 of 6 JVMs: every root |
+| 8 threads inject the same host at once, no pause | 2,672 of 35,136 rounds (7.6%) return a file missing a root, from round 1, in 6 of 6 JVMs | 0 of 55,160 rounds |
+| 2 threads, no pause | 3,301 of 22,228 rounds (14.9%), in 3 of 3 JVMs | 0 of 36,753 rounds |
+| `doHighlighting()` after each host edit, no pause | 5 of 8,678 passes in 10 s runs, in 4 of 6 JVMs; 372 of 52,837 (0.7%) in 120 s runs, in 2 of 2 JVMs | 0 of 45,975 passes |
+
+With each thread's whole injection under one test-owned lock, and the base root first, 0 of 82,127 rounds fail.
+
+**Cause** ([detail](#cause)). `InjectionRegistrarImpl.createAndRegisterInjected` takes `ourInjectionPsiLock` once per root, not once per injection. The base root's block publishes the injected document on the host; each later block attaches one more root to the view provider. Between the blocks, a second thread injecting the same host finds the published document, merges into its file, and returns that file while its view provider still lacks every root after the base root in the loop. The loop order comes from a `HashSet` of `Language` objects, so the gap exists only in the JVM runs where the base root is not last.
+
+**Suggested fix** ([detail](#fix)). Process the base root last, so that a view provider has all its roots before its document is published. That is the order of this repro's base-last controls, which never fail.
+
+## Run
+
+```shell
+./gradlew test
+```
+
+Gradle needs JDK 21. [`mise.toml`](mise.toml) pins JBR 21.0.11, which the figures here ran Gradle on. The tests themselves run on the IDE's bundled runtime, JBR 25.0.4.
+
+`./gradlew test` fails on purpose, and the failures are the bug. Gradle caching is on, so pass `--rerun` to run again; each run is a fresh JVM, with a new root order. Each test prints its report with a `REPRO` prefix and writes it to `build/repro/`. The stress tests run for 10 s each; `-Prepro.stressSeconds=`, `-Prepro.stressThreads=` (default 8) and `-Prepro.daemonSeconds=` change that.
+
+| Test | Result | What it shows |
+|---|---|---|
+| [`testThreadInjectingDuringTheGapGetsAFileWithoutItsOtherRoots`][test-gap] | **fails** | thread A is paused between the base root's lock block and the next root's; thread B injects the same host and gets A's file, with only the base root |
+| [`testThreadInjectingAtTheSamePointGetsEveryRootWhenTheBaseRootIsLast`][test-gap-last] | passes | the control: the same pause at the same loop step, with the base root last, so A has published nothing yet |
+| [`testHighlightingPassDuringTheGapRunsNoAnnotatorOnTheMissingRoots`][test-daemon-gap] | **fails** | the same pause, with `doHighlighting()` in place of thread B: the annotator runs on the base root only |
+| [`testHighlightingPassAtTheSamePointAnnotatesEveryRootWhenTheBaseRootIsLast`][test-daemon-gap-last] | passes | its control, with the base root last |
+| [`testStressBaseFirst`][test-stress] | **fails** | no pause: 8 threads inject the same freshly invalidated host at once, round after round |
+| [`testStressBaseFirstSerialised`][test-stress-serialised] | passes | the control: the same, with each thread's injection under one test-owned lock |
+| [`testStressBaseLast`][test-stress-last] | passes | the control: the same, with the base root last |
+| [`testDaemonStressBaseFirst`][test-daemon-stress] | **fails** in most runs | no pause: edit the host file, then `doHighlighting()`, pass after pass |
+| [`testDaemonStressBaseLast`][test-daemon-stress-last] | passes | its control, with the base root last |
+
+The failures from one run (root order `[Repro2, Repro4, Repro0, Repro1, Repro3]`):
+
+- `a thread that injects the host while another thread's registrar is between its lock blocks should get an injected file with a root for every language, but it got ReproFile(Repro2)@4be4944, with no root for [Repro4, Repro0, Repro1, Repro3]; root order [Repro2, Repro4, Repro0, Repro1, Repro3], base Repro2`
+- `a highlighting pass that runs while another thread's registrar is between its lock blocks should run the annotator on every root, but it did not run on [Repro4, Repro0, Repro1, Repro3]; root order [Repro2, Repro4, Repro0, Repro1, Repro3], base Repro2`
+- `rounds of 6101 in which a thread got an injected file missing a root expected:<0> but was:<453>`
+- `highlighting passes in which the annotator missed a root, of 1334 expected:<0> but was:<2>`
+
+and the report of the first:
+
+```
+base Repro2; thread A paused where the registrar asks the Repro4 root for its view provider; holds ourInjectionPsiLock there: false
+a lock-free reader of the host's injected documents, during the pause: ReproFile(Repro2)@4be4944 with no root for [Repro4, Repro0, Repro1, Repro3]
+thread A, after the pause, got ReproFile(Repro2)@4be4944 with every root
+thread B got ReproFile(Repro2)@4be4944 with no root for [Repro4, Repro0, Repro1, Repro3]; the file thread A returns: true
+```
+
+Its control, in the same run, with base `Repro3` and the pause at the same loop step:
+
+```
+a lock-free reader of the host's injected documents, during the pause: nothing published
+thread A, after the pause, got ReproFile(Repro3)@60b8d841 with every root
+thread B got ReproFile(Repro3)@60b8d841 with every root; the file thread A returns: true
+```
+
+## The fixture
+
+**The language.** Five trivial languages, `Repro0` to `Repro4` ([`ReproLanguages.kt`][languages]). A file of any of them has a `MultiplePsiFilesPerDocumentFileViewProvider` that is also a `TemplateLanguageFileViewProvider`, with one root per language: its own as the base, the other four as non-base roots. Each root's lexer reads the whole text as one token. Any of the five can be the base so that a test can choose where the base root falls in the platform's loop order. That order is the injected view provider's [`getLanguages()`][getLanguages], which rebuilds the set with `ContainerUtil.map2Set`, a `HashSet` keyed on identity hashes, so it changes from one JVM to the next. `setUp` reads it from a real injected view provider; the base-first tests inject its first language, the base-last tests its last.
+
+**The injection.** A test-registered `MultiHostInjector` injects the chosen language into the whole text of the `<host>` tag of `<root><host>template text</host><pad>0</pad></root>`, as one place.
+
+**A fresh injection each round.** Each round edits the digits in `<pad>`, commits, and calls `InjectedLanguageManager.dropFileCaches` on the host file. The edit makes the host's cached injection out of date. Dropping the host's injected documents means the next injection finds no earlier document to merge into, as on a host's first injection, for instance when a file is opened. Every round checks that it got a new injected file; none got the previous round's.
+
+**The check.** Right after `InjectedLanguageManager.enumerate` returns, each thread asks the injected file's view provider `getPsi(language)` for every language and records those that return `null`. The check is not atomic: a root attached while it runs can be reported missing next to later roots that are present, which accounts for the few missing sets in the results that are not a tail of the loop order.
+
+**The pause.** The deterministic tests need no instrumentation. `createAndRegisterInjected` calls `psiFile.getViewProvider()` on each root [before it takes the lock][sync] for that root, and `PsiFileImpl.getViewProvider()` ([2026.1.5][getViewProvider-261], [master][getViewProvider-master]) is not final, so the test language's file class overrides it to call a probe. The probe pauses thread A only where `createAndRegisterInjected` itself asks the second root in the loop: it checks the calling frame with `StackWalker`, and records whether A holds `ourInjectionPsiLock` there (it does not). It changes no state. While A is paused, the test reads the host's injected documents as a lock-free reader does, then runs thread B (`enumerate` on a pooled thread, in a read action) or `doHighlighting()`, then lets A finish.
+
+**The daemon tests.** An annotator registered for all five languages records which roots' leaves it ran on. Each pass clears the record and calls `DaemonCodeAnalyzer.restart`, then `doHighlighting()`. The daemon creates its own instances of an annotator, so the record is static. In these passes `InjectedGeneralHighlightingPass` and `LineMarkersPass` each inject the host, and in 79-98% of passes their injections overlap.
+
+## Results
+
+Measured with `./gradlew test --rerun` on IntelliJ IDEA 2026.1.5 (`IU-261.27258.48`), OpenJDK 64-Bit Server VM 25.0.4+1-b329.128, on an AMD Ryzen 9 9950X3D (24 threads, 47 GB) under WSL2 (Linux 6.18.58.1). Other Gradle builds were running on the machine throughout. Root order is the loop order, with `ReproN` written as `N`; the base-first tests use its first language, the base-last tests its last.
+
+### Six runs of the whole suite, 8 threads, 10 s per stress test
+
+| run | root order | gap, thread B | gap, `doHighlighting()` | base first: rounds failing | serialised: rounds failing | base last: rounds failing | daemon, base first: passes failing |
+|---|---|---|---|---|---|---|---|
+| 1 | `1 2 0 3 4` | 1 of 5 roots | 1 of 5 roots annotated | 496 / 5,536 | 0 / 7,756 | 0 / 9,173 | 0 / 1,498 |
+| 2 | `2 3 1 0 4` | 1 of 5 | 1 of 5 | 439 / 5,632 | 0 / 8,694 | 0 / 9,313 | 1 / 1,468 |
+| 3 | `1 3 0 4 2` | 1 of 5 | 1 of 5 | 391 / 6,027 | 0 / 8,915 | 0 / 9,255 | 0 / 1,529 |
+| 4 | `4 0 2 1 3` | 1 of 5 | 1 of 5 | 441 / 5,831 | 0 / 8,271 | 0 / 9,172 | 1 / 1,542 |
+| 5 | `1 4 0 3 2` | 1 of 5 | 1 of 5 | 452 / 6,009 | 0 / 8,386 | 0 / 9,158 | 1 / 1,307 |
+| 6 | `2 4 0 1 3` | 1 of 5 | 1 of 5 | 453 / 6,101 | 0 / 8,293 | 0 / 9,089 | 2 / 1,334 |
+
+Both gap controls got every root in all six runs. Every base-first stress run first failed in round 1. In run 1, 1,666 of the 44,288 files returned missed a root: all four roots after the base in 779, the last three in 422, the last two in 204 and the last one in 261, which is the registrar attaching them one block at a time. In the unserialised runs two injections overlapped in all but a few rounds; in the serialised runs, in none. After every round of every run the host's cached injected file had every root.
+
+### Three runs, 2 threads (`-Prepro.stressThreads=2 --tests '*testStress*'`)
+
+| run | root order | base first: rounds failing | serialised: rounds failing | base last: rounds failing |
+|---|---|---|---|---|
+| 1 | `1 0 4 2 3` | 1,071 / 7,432, first in round 4 | 0 / 10,748 | 0 / 12,414 |
+| 2 | `4 3 0 2 1` | 923 / 6,863, first in round 20 | 0 / 10,536 | 0 / 12,271 |
+| 3 | `0 2 1 3 4` | 1,307 / 7,933, first in round 92 | 0 / 10,528 | 0 / 12,068 |
+
+### Two runs of the daemon tests, 120 s each (`-Prepro.daemonSeconds=120 --tests '*testDaemonStress*'`)
+
+| run | root order | base first: passes failing | base last: passes failing |
+|---|---|---|---|
+| 1 | `2 0 3 4 1` | 193 / 26,204, first in pass 452 | 0 / 22,818 |
+| 2 | `4 0 1 2 3` | 179 / 26,633, first in pass 85 | 0 / 23,157 |
+
+The two injections of a pass overlapped in 96% and 98% of the base-first passes, and 81% and 85% of the base-last passes. A third of the failing passes (124 of 372) miss a set of roots that is not a tail of the loop order, most often a single root from the middle (run 1: `[Repro3]` in 27 passes and `[Repro4]` in 46), far more often than the `enumerate` check does. The cause of those shapes is not established; the base-last runs show that they too need the base root first in the loop. Nor is it established why these runs fail far more often per pass than the 10 s runs of the whole suite.
+
+## Cause
+
+Line links are to 2026.1.5 (`b1b4aca3`) and to `master` at `547df726`. The code involved behaves the same in both; `master` only adds `PsiVersioningService` bookkeeping around the injector call.
+
+1. **The registrar publishes the base root first, then attaches the others, each under its own lock.** [`createAndRegisterInjected`][loop] ([master][loop-master]) loops over the parsed roots and takes `ourInjectionPsiLock` anew for each ([2026.1.5][sync], [master][sync-master]). For the base root it calls [`createOrMergeInjectedFile`][createOrMerge] ([master][createOrMerge-master]), whose [`registerDocument`][registerDocument] ([master][registerDocument-master]) adds the new document window to the host's injected documents. For every other root it calls [`cacheEverything`][cacheEverything-call] ([master][cacheEverything-call-master]), whose `forceCachedPsi` call ([2026.1.5][forceCachedPsi-call], [master][forceCachedPsi-call-master]) is what [puts the root into the view provider][forceCachedPsi] ([master][forceCachedPsi-master]). So after the base root's block and before the next, the window is published and its view provider has only the roots processed so far.
+2. **Each thread runs the injectors itself.** [`probeElementsUpInner`][probe] ([master][probe-master]) finds no up-to-date cached result and calls `processInPlaceInjectorsFor` with no lock, so two threads that reach a freshly invalidated host together both run the registrar.
+3. **The second thread merges into the published file and returns it.** In the second thread's base-root block, `registerDocument` finds the first thread's window, with equal ranges, [merges into its file and returns that file][merge] ([master][merge-master]). The second thread's other roots went into its own view provider, which is now unused. The file it returns has the first thread's view provider, which still lacks the roots the first thread has not reached.
+4. **A missing root reads as absent.** `MultiplePsiFilesPerDocumentFileViewProvider.getPsiInner` ([2026.1.5 and master][getPsiInner]) falls back to `createFile(language)`, which [returns `null` for any non-base language][createFile] ([master][createFile-master]), and [`getAllFiles()`][getAllFiles] skips it. The daemon highlights an injected file's roots from `getAllFiles()`, through [`Divider.divideInsideAndOutsideAllRoots`][divider] in `InjectedGeneralHighlightingPass` ([2026.1.5][ighp-divider], [master][ighp-divider-master]), so no annotator runs on the missing roots in that pass.
+5. **Readers without the lock see it too.** `InjectedGeneralHighlightingPass` starts from [`getCachedInjectedDocumentsInRange` and `getPsiFile`][ighp-cached] ([master][ighp-cached-master]), which take no lock. During the pause, that read already returns the file with only its base root.
+6. **The order decides whether there is a gap.** [`parseFile`][parseFile] ([master][parseFile-master]) orders the roots by the injected view provider's [`getLanguages()`][getLanguages] ([master][getLanguages-master]), a new `HashSet` on each call. `Language` does not override `hashCode`, so the order follows identity hashes and differs between JVM runs. When the base root happens to be last, nothing is published until every root is attached, and there is no gap.
+
+## Fix
+
+**Process the base root last.** If `createAndRegisterInjected` handled every non-base root before the base root, `registerDocument` would publish a window whose view provider already has all its roots, and a thread that merges into it, or a lock-free reader, would get a complete file. The base-last controls run the platform's code unchanged in exactly that order, including `cacheEverything` and `assertEverythingIsAllright` on the non-base roots before the base root is registered, and never fail.
+
+**Or take the lock once for the whole loop.** This also closes the gap, at the cost of holding `ourInjectionPsiLock` across every root's `cacheEverything`. The serialised control is coarser than that, since it holds a lock across each thread's whole injection, so it shows only that the failure needs two injections at once.
+
+---
+
+[loop]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L315-L337
+[loop-master]: https://github.com/JetBrains/intellij-community/blob/547df7262a046444ec82cdb12e046e7e08a18768/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L316-L338
+[sync]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L317-L318
+[sync-master]: https://github.com/JetBrains/intellij-community/blob/547df7262a046444ec82cdb12e046e7e08a18768/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L318-L319
+[createOrMerge]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L319-L321
+[createOrMerge-master]: https://github.com/JetBrains/intellij-community/blob/547df7262a046444ec82cdb12e046e7e08a18768/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L320-L322
+[registerDocument]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L529-L573
+[registerDocument-master]: https://github.com/JetBrains/intellij-community/blob/547df7262a046444ec82cdb12e046e7e08a18768/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L528-L575
+[merge]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L552-L565
+[merge-master]: https://github.com/JetBrains/intellij-community/blob/547df7262a046444ec82cdb12e046e7e08a18768/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L553-L566
+[cacheEverything-call]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L323-L325
+[cacheEverything-call-master]: https://github.com/JetBrains/intellij-community/blob/547df7262a046444ec82cdb12e046e7e08a18768/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L324-L326
+[forceCachedPsi-call]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L443
+[forceCachedPsi-call-master]: https://github.com/JetBrains/intellij-community/blob/547df7262a046444ec82cdb12e046e7e08a18768/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L442
+[forceCachedPsi]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/MultipleRootsInjectedFileViewProvider.java#L107-L110
+[forceCachedPsi-master]: https://github.com/JetBrains/intellij-community/blob/547df7262a046444ec82cdb12e046e7e08a18768/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/MultipleRootsInjectedFileViewProvider.java#L122-L125
+[getLanguages]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/MultipleRootsInjectedFileViewProvider.java#L81-L86
+[getLanguages-master]: https://github.com/JetBrains/intellij-community/blob/547df7262a046444ec82cdb12e046e7e08a18768/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/MultipleRootsInjectedFileViewProvider.java#L91-L96
+[parseFile]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L750-L754
+[parseFile-master]: https://github.com/JetBrains/intellij-community/blob/547df7262a046444ec82cdb12e046e7e08a18768/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L774-L778
+[probe]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectedLanguageUtilBase.java#L255-L259
+[probe-master]: https://github.com/JetBrains/intellij-community/blob/547df7262a046444ec82cdb12e046e7e08a18768/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectedLanguageUtilBase.java#L245-L251
+[getPsiInner]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/core-impl/src/com/intellij/psi/MultiplePsiFilesPerDocumentFileViewProvider.java#L71-L94
+[getAllFiles]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/core-impl/src/com/intellij/psi/MultiplePsiFilesPerDocumentFileViewProvider.java#L47-L61
+[createFile]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/core-impl/src/com/intellij/psi/AbstractFileViewProvider.java#L147-L148
+[createFile-master]: https://github.com/JetBrains/intellij-community/blob/547df7262a046444ec82cdb12e046e7e08a18768/platform/core-impl/src/com/intellij/psi/AbstractFileViewProvider.java#L157-L158
+[getViewProvider-261]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/core-impl/src/com/intellij/psi/impl/source/PsiFileImpl.java#L592
+[getViewProvider-master]: https://github.com/JetBrains/intellij-community/blob/547df7262a046444ec82cdb12e046e7e08a18768/platform/core-impl/src/com/intellij/psi/impl/source/PsiFileImpl.java#L663
+[divider]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/analysis-impl/src/com/intellij/codeInsight/daemon/impl/Divider.java#L57
+[ighp-cached]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/analysis-impl/src/com/intellij/codeInsight/daemon/impl/InjectedGeneralHighlightingPass.java#L127-L136
+[ighp-cached-master]: https://github.com/JetBrains/intellij-community/blob/547df7262a046444ec82cdb12e046e7e08a18768/platform/analysis-impl/src/com/intellij/codeInsight/daemon/impl/InjectedGeneralHighlightingPass.java#L134-L143
+[ighp-divider]: https://github.com/JetBrains/intellij-community/blob/b1b4aca3b97cb0a770e3e8fc055dccdd6b1d6f92/platform/analysis-impl/src/com/intellij/codeInsight/daemon/impl/InjectedGeneralHighlightingPass.java#L212
+[ighp-divider-master]: https://github.com/JetBrains/intellij-community/blob/547df7262a046444ec82cdb12e046e7e08a18768/platform/analysis-impl/src/com/intellij/codeInsight/daemon/impl/InjectedGeneralHighlightingPass.java#L219
+[languages]: src/main/kotlin/com/github/sh41/injectedrootsracerepro/ReproLanguages.kt
+[test-gap]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L129
+[test-gap-last]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L141
+[test-daemon-gap]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L148
+[test-daemon-gap-last]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L161
+[test-stress]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L171
+[test-stress-serialised]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L173
+[test-stress-last]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L175
+[test-daemon-stress]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L177
+[test-daemon-stress-last]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L179
