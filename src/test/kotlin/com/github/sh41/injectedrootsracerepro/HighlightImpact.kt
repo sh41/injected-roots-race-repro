@@ -3,6 +3,7 @@ package com.github.sh41.injectedrootsracerepro
 import com.intellij.codeHighlighting.Pass
 import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
 import com.intellij.codeInsight.daemon.impl.DaemonCodeAnalyzerImpl
+import com.intellij.codeInsight.daemon.impl.EditorTracker
 import com.intellij.codeInsight.daemon.impl.FileStatusMap
 import com.intellij.codeInspection.LocalInspectionTool
 import com.intellij.codeInspection.ProblemsHolder
@@ -88,10 +89,13 @@ class EditorView(private val fixture: CodeInsightTestFixture, private val roots:
 
     /**
      * Pumps the EDT for [WAIT_MS] with the daemon's own update by timer on, as in the IDE, so a daemon that still had
-     * work would run it. The test framework turns that timer off for each test.
+     * work would run it. The test framework turns that timer off for each test, and in 2026.1 the timer's update
+     * highlights only the editor tracker's active editors, which a light fixture leaves empty.
      */
     fun waitWithoutEdit() {
         val daemon = daemon()
+        val tracker = EditorTracker.getInstance(fixture.project)
+        tracker.setActiveEditorsInTests(listOf(fixture.editor))
         daemon.setUpdateByTimerEnabled(true)
         try {
             val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MS)
@@ -101,6 +105,7 @@ class EditorView(private val fixture: CodeInsightTestFixture, private val roots:
             }
         } finally {
             daemon.setUpdateByTimerEnabled(false)
+            tracker.setActiveEditorsInTests(emptyList())
         }
     }
 
