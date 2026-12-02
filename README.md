@@ -2,11 +2,41 @@
 
 Minimal reproduction for an IntelliJ Platform race. Built from the [IntelliJ Platform Plugin Template](https://github.com/JetBrains/intellij-platform-plugin-template). This branch, `2026.3`, builds against IntelliJ IDEA 2026.3.0.1 (`IU-263.7307.353`), and [the next section](#on-intellij-idea-20263) gives its results. The rest of this README is the 2026.1.5 (`IU-261.27258.48`) record from `main`, whose source links are to 2026.1.5.
 
+## Reproduce
+
+```shell
+./gradlew bundledRace
+```
+
+This fails, and the failure is the bug. It runs [`MarkdownInjectionRaceTest`][test-bundled], which uses only bundled code ([detail](#with-bundled-code-only)), in 8 fresh test JVMs one after another, then prints one line per JVM and a total. From one run, which took 5 minutes on the machine [below](#results):
+
+```
+bundledRace: MarkdownInjectionRaceTest in 8 fresh JVMs
+JVM 1: root order [HTML, Markdown], so the base root Markdown is last; stress: 0 of 1769 rounds missed a root; highlighting: 0 of 638 passes missed a root
+JVM 2: root order [Markdown, HTML], so the base root Markdown is first; stress: 247 of 1424 rounds missed a root; highlighting: 0 of 848 passes missed a root
+JVM 3: root order [Markdown, HTML], so the base root Markdown is first; stress: 183 of 1338 rounds missed a root; highlighting: 0 of 840 passes missed a root
+JVM 4: root order [Markdown, HTML], so the base root Markdown is first; stress: 160 of 1427 rounds missed a root; highlighting: 0 of 884 passes missed a root
+JVM 5: root order [Markdown, HTML], so the base root Markdown is first; stress: 192 of 1308 rounds missed a root; highlighting: 0 of 877 passes missed a root
+JVM 6: root order [Markdown, HTML], so the base root Markdown is first; stress: 192 of 1236 rounds missed a root; highlighting: 0 of 779 passes missed a root
+JVM 7: root order [Markdown, HTML], so the base root Markdown is first; stress: 234 of 1239 rounds missed a root; highlighting: 0 of 683 passes missed a root
+JVM 8: root order [HTML, Markdown], so the base root Markdown is last; stress: 0 of 1623 rounds missed a root; highlighting: 0 of 572 passes missed a root
+base root first in 6 of 8 JVMs; the race showed in 6 of those 6
+```
+
+and Gradle then fails with `the race showed in 6 of the 6 JVMs whose base root came first; reports in build/bundled-race`. Each JVM's reports are in `build/bundled-race/jvm-N/`, and its test results in `build/reports/tests/bundledRaceN/`. The task is never up to date, so it needs no `--rerun`.
+
+Only a JVM whose loop order puts the base root, Markdown, first has the gap, and that order is the JVM's own `HashSet` order of the two languages ([cause](#cause), step 6), so a single JVM may not show it: in four sets of 8 JVMs, 3, 6, 8 and 6 came out base-first. The task fails if any base-first JVM shows the race. In three runs of the task, the stress test missed a root in each of the 20 base-first JVMs and the highlighting test in none, and neither did in any of the 4 base-last JVMs. If no JVM comes out base-first, it fails with a message that says the run could not show the race either way and asks for a rerun. `-Prepro.jvms=` sets the number of JVMs.
+
+`./gradlew test` runs [every test](#run) in one JVM:
+
+- **Every run.** The five-root tests choose the base root themselves, so the JVM's order does not matter to them. The two gap tests pause one thread between the registrar's lock blocks, and fail in every run; their two controls pass in every run. `testStressBaseFirst` has failed in every run measured, and `testDaemonStressBaseFirst` in most.
+- **Depending on the JVM's order.** The bundled-code tests cannot choose: the languages are the plugins'. In a JVM that has the base root last, their base-first tests are skipped by a JUnit assumption that names the order and points at `bundledRace`, and their base-last controls run; in a base-first JVM it is the other way round. So a run whose order is wrong for them reports them as skipped, never as passed.
+
 ## On IntelliJ IDEA 2026.3
 
 Building against 2026.3.0.1 takes two changes: the bundled XML plugin (`bundledPlugin("com.intellij.xml")`), because 2026.3 moves the XML PSI there, and IntelliJ Platform Gradle Plugin 2.19.0. 2026.3 no longer bundles Velocity, so this branch drops `VelocityInjectionRaceTest`; the [bundled-code test](#with-bundled-code-only) runs on Markdown alone. The tests are otherwise unchanged, and so is the code they exercise: the registrar's [per-root loop][loop-263], its [lock][sync-263] and the [merge into an existing window][merge-263] read as in 2026.1.5.
 
-Measured with `./gradlew test --rerun` in 8 fresh JVMs on `IU-263.7307.353`, OpenJDK 64-Bit Server VM 25.0.4.1+1-b635.79, on the same machine as below, 10 s per stress test. Every run fails the two gap tests and `testStressBaseFirst`, 7 of 8 fail `testDaemonStressBaseFirst`, and the Markdown `testStress` fails in each JVM where Markdown comes first:
+Measured with `./gradlew test --rerun` in 8 fresh JVMs on `IU-263.7307.353`, OpenJDK 64-Bit Server VM 25.0.4.1+1-b635.79, on the same machine as below, 10 s per stress test. Every run fails the two gap tests and `testStressBaseFirst`, 7 of 8 fail `testDaemonStressBaseFirst`, and the Markdown stress test fails in each JVM where Markdown comes first:
 
 | | base root first: failing / total | base root last: failing / total |
 |---|---|---|
@@ -74,7 +104,7 @@ Gradle needs JDK 21. [`mise.toml`](mise.toml) pins JBR 21.0.11, which the figure
 | [`testStressBaseLast`][test-stress-last] | passes | the control: the same, with the base root last |
 | [`testDaemonStressBaseFirst`][test-daemon-stress] | **fails** in most runs | no pause: edit the host file, then `doHighlighting()`, pass after pass |
 | [`testDaemonStressBaseLast`][test-daemon-stress-last] | passes | its control, with the base root last |
-| [`MarkdownInjectionRaceTest`][test-bundled] and [`VelocityInjectionRaceTest`][test-bundled] | **fail** in JVMs where the base root comes first | [bundled code only](#with-bundled-code-only): `testStress`, `testStressSerialised` and `testDaemonStress` on a Java string literal under `// language=Markdown` or `// language=VTL`, and `testCommentInjectionGivesAMultiRootTemplateFile`, which checks the fixture |
+| [`MarkdownInjectionRaceTest`][test-bundled] | **fails** in JVMs where the base root comes first | [bundled code only](#with-bundled-code-only): the same stress and daemon tests, base first and base last, on a Java string literal under `// language=Markdown`, each skipped in a JVM whose order is the other one, and `testCommentInjectionGivesAMultiRootTemplateFile`, which checks the fixture |
 
 The failures from one run (root order `[Repro2, Repro4, Repro0, Repro1, Repro3]`):
 
@@ -116,7 +146,7 @@ class Host {
 
 The comment is IntelliLang's: the Java plugin's language-injection module injects the named language into the literal. Markdown's file view provider, `DefaultMarkdownFileViewProvider` in the bundled Markdown plugin, is a `TemplateLanguageFileViewProvider` with two roots, Markdown as the base and HTML as the template data language, so the injected file's view provider is `MultipleRootsInjectedFileViewProvider$Template` with a `MarkdownFile` root and an `HtmlFileImpl` root; `testCommentInjectionGivesAMultiRootTemplateFile` checks that. `VelocityInjectionRaceTest` does the same with `// language=VTL` over `"#if($name)<b>Hello, $name</b>#end"`: the bundled Velocity plugin's `VtlFileViewProvider` gives a `VtlFile` root and an `HtmlFileImpl` root. The build adds the bundled plugins `com.intellij.java`, `org.intellij.plugins.markdown` and `com.intellij.velocity`.
 
-The tests are the stress tests above, on the string literal: 8 threads injecting it at once after each edit (`testStress`), the same with each injection under a test-owned lock (`testStressSerialised`), and `doHighlighting()` after each edit (`testDaemonStress`), with an annotator registered for both roots to record which it ran on. The base root's place in the loop can no longer be chosen, since the language and its template data language are the plugins'. It is the JVM's own `HashSet` order of the two languages, which each report records, so JVMs where it comes last are the control. The deterministic gap tests need a test-owned file class, since their pause is an override of `getViewProvider()`, and have no bundled-code form: no other test-owned code runs between the registrar's lock blocks.
+The tests are the stress tests above, on the string literal: 8 threads injecting it at once after each edit (`testStressBaseFirst`), the same with each injection under a test-owned lock (`testStressBaseFirstSerialised`), and `doHighlighting()` after each edit (`testDaemonStressBaseFirst`), with an annotator registered for both roots to record which it ran on. The base root's place in the loop can no longer be chosen, since the language and its template data language are the plugins'. It is the JVM's own `HashSet` order of the two languages, which each report records, so JVMs where it comes last are the control: there `testStressBaseLast` and `testDaemonStressBaseLast` run, and the base-first tests are skipped. [`bundledRace`](#reproduce) runs the class in several JVMs so that some come out base-first. The deterministic gap tests need a test-owned file class, since their pause is an override of `getViewProvider()`, and have no bundled-code form: no other test-owned code runs between the registrar's lock blocks.
 
 Measured on IntelliJ IDEA 2026.1.5 as [below](#results), Markdown in 8 fresh JVMs and Velocity in 18, 10 s per test:
 
@@ -171,7 +201,7 @@ Measured with `./gradlew test --rerun` on IntelliJ IDEA 2026.1.5 (`IU-261.27258.
 
 Both gap controls got every root in all six runs. Every base-first stress run first failed in round 1. In run 1, 1,666 of the 44,288 files returned missed a root: all four roots after the base in 779, the last three in 422, the last two in 204 and the last one in 261, which is the registrar attaching them one block at a time. In the unserialised runs two injections overlapped in all but a few rounds; in the serialised runs, in none. After every round of every run the host's cached injected file had every root.
 
-### Three runs, 2 threads (`-Prepro.stressThreads=2 --tests '*testStress*'`)
+### Three runs, 2 threads (`-Prepro.stressThreads=2 --tests '*InjectedRootsRaceTest.testStress*'`)
 
 | run | root order | base first: rounds failing | serialised: rounds failing | base last: rounds failing |
 |---|---|---|---|---|
@@ -179,7 +209,7 @@ Both gap controls got every root in all six runs. Every base-first stress run fi
 | 2 | `4 3 0 2 1` | 923 / 6,863, first in round 20 | 0 / 10,536 | 0 / 12,271 |
 | 3 | `0 2 1 3 4` | 1,307 / 7,933, first in round 92 | 0 / 10,528 | 0 / 12,068 |
 
-### Two runs of the daemon tests, 120 s each (`-Prepro.daemonSeconds=120 --tests '*testDaemonStress*'`)
+### Two runs of the daemon tests, 120 s each (`-Prepro.daemonSeconds=120 --tests '*InjectedRootsRaceTest.testDaemonStress*'`)
 
 | run | root order | base first: passes failing | base last: passes failing |
 |---|---|---|---|
