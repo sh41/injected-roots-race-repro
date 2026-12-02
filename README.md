@@ -1,6 +1,6 @@
 # A thread can get a multi-root injected file before its other roots are attached
 
-Minimal reproduction for an IntelliJ Platform race. Built from the [IntelliJ Platform Plugin Template](https://github.com/JetBrains/intellij-platform-plugin-template). This branch, `2026.3`, builds against IntelliJ IDEA 2026.3.0.1 (`IU-263.7307.353`), and [the next section](#on-intellij-idea-20263) gives its results. The rest of this README is the 2026.1.5 (`IU-261.27258.48`) record from `main`, whose source links are to 2026.1.5.
+Minimal reproduction for an IntelliJ Platform race. Built from the [IntelliJ Platform Plugin Template](https://github.com/JetBrains/intellij-platform-plugin-template). `main` builds against IntelliJ IDEA 2026.3.1 (`IU-263.8311.100`), the latest release; [On IntelliJ IDEA 2026.3](#on-intellij-idea-20263) gives its results, and [What the editor shows](#what-the-editor-shows) what a user sees when the race hits. The branch [`2026.1`](../../tree/2026.1) builds against 2026.1.5 (`IU-261.27258.48`). The sections from [Summary](#summary) on are the 2026.1.5 record, and their source links are to 2026.1.5.
 
 ## Reproduce
 
@@ -8,24 +8,24 @@ Minimal reproduction for an IntelliJ Platform race. Built from the [IntelliJ Pla
 ./gradlew bundledRace
 ```
 
-This fails, and the failure is the bug. It runs [`MarkdownInjectionRaceTest`][test-bundled], which uses only bundled code ([detail](#with-bundled-code-only)), in 8 fresh test JVMs one after another, then prints one line per JVM and a total. From one run, which took 5 minutes on the machine [below](#results):
+This fails, and the failure is the bug. It runs [`MarkdownInjectionRaceTest`][test-bundled], which uses only bundled code ([detail](#with-bundled-code-only)), in 8 fresh test JVMs one after another, then prints one line per JVM and a total. From one run on 2026.3.1, which took 5 minutes on the machine [below](#results):
 
 ```
 bundledRace: MarkdownInjectionRaceTest in 8 fresh JVMs
-JVM 1: root order [HTML, Markdown], so the base root Markdown is last; stress: 0 of 1769 rounds missed a root; highlighting: 0 of 638 passes missed a root
-JVM 2: root order [Markdown, HTML], so the base root Markdown is first; stress: 247 of 1424 rounds missed a root; highlighting: 0 of 848 passes missed a root
-JVM 3: root order [Markdown, HTML], so the base root Markdown is first; stress: 183 of 1338 rounds missed a root; highlighting: 0 of 840 passes missed a root
-JVM 4: root order [Markdown, HTML], so the base root Markdown is first; stress: 160 of 1427 rounds missed a root; highlighting: 0 of 884 passes missed a root
-JVM 5: root order [Markdown, HTML], so the base root Markdown is first; stress: 192 of 1308 rounds missed a root; highlighting: 0 of 877 passes missed a root
-JVM 6: root order [Markdown, HTML], so the base root Markdown is first; stress: 192 of 1236 rounds missed a root; highlighting: 0 of 779 passes missed a root
-JVM 7: root order [Markdown, HTML], so the base root Markdown is first; stress: 234 of 1239 rounds missed a root; highlighting: 0 of 683 passes missed a root
-JVM 8: root order [HTML, Markdown], so the base root Markdown is last; stress: 0 of 1623 rounds missed a root; highlighting: 0 of 572 passes missed a root
+JVM 1: root order [Markdown, HTML], so the base root Markdown is first; stress: 287 of 1211 rounds missed a root; highlighting: 0 of 697 passes missed a root
+JVM 2: root order [Markdown, HTML], so the base root Markdown is first; stress: 180 of 1274 rounds missed a root; highlighting: 0 of 769 passes missed a root
+JVM 3: root order [Markdown, HTML], so the base root Markdown is first; stress: 238 of 1293 rounds missed a root; highlighting: 0 of 689 passes missed a root
+JVM 4: root order [Markdown, HTML], so the base root Markdown is first; stress: 247 of 1229 rounds missed a root; highlighting: 0 of 782 passes missed a root
+JVM 5: root order [Markdown, HTML], so the base root Markdown is first; stress: 264 of 1241 rounds missed a root; highlighting: 0 of 753 passes missed a root
+JVM 6: root order [Markdown, HTML], so the base root Markdown is first; stress: 231 of 1198 rounds missed a root; highlighting: 0 of 728 passes missed a root
+JVM 7: root order [HTML, Markdown], so the base root Markdown is last; stress: 0 of 1545 rounds missed a root; highlighting: 0 of 536 passes missed a root
+JVM 8: root order [HTML, Markdown], so the base root Markdown is last; stress: 0 of 1570 rounds missed a root; highlighting: 0 of 572 passes missed a root
 base root first in 6 of 8 JVMs; the race showed in 6 of those 6
 ```
 
 and Gradle then fails with `the race showed in 6 of the 6 JVMs whose base root came first; reports in build/bundled-race`. Each JVM's reports are in `build/bundled-race/jvm-N/`, and its test results in `build/reports/tests/bundledRaceN/`. The task is never up to date, so it needs no `--rerun`.
 
-Only a JVM whose loop order puts the base root, Markdown, first has the gap, and that order is the JVM's own `HashSet` order of the two languages ([cause](#cause), step 6), so a single JVM may not show it: in four sets of 8 JVMs, 3, 6, 8 and 6 came out base-first. The task fails if any base-first JVM shows the race. In three runs of the task, the stress test missed a root in each of the 20 base-first JVMs and the highlighting test in none, and neither did in any of the 4 base-last JVMs. If no JVM comes out base-first, it fails with a message that says the run could not show the race either way and asks for a rerun. `-Prepro.jvms=` sets the number of JVMs.
+Only a JVM whose loop order puts the base root, Markdown, first has the gap, and that order is the JVM's own `HashSet` order of the two languages ([cause](#cause), step 6), so a single JVM may not show it. The task fails if any base-first JVM shows the race. In two runs of the task on 2026.3.1, 4 and 6 of the 8 JVMs came out base-first; the stress test missed a root in each of those 10 and the highlighting test in none, and neither did in any of the 6 base-last JVMs. Three runs on 2026.3.0.1 gave 6, 8 and 6 base-first JVMs, with the same result. If no JVM comes out base-first, it fails with a message that says the run could not show the race either way and asks for a rerun. `-Prepro.jvms=` sets the number of JVMs.
 
 `./gradlew test` runs [every test](#run) in one JVM:
 
@@ -34,9 +34,11 @@ Only a JVM whose loop order puts the base root, Markdown, first has the gap, and
 
 ## On IntelliJ IDEA 2026.3
 
-Building against 2026.3.0.1 takes two changes: the bundled XML plugin (`bundledPlugin("com.intellij.xml")`), because 2026.3 moves the XML PSI there, and IntelliJ Platform Gradle Plugin 2.19.0. 2026.3 no longer bundles Velocity, so this branch drops `VelocityInjectionRaceTest`; the [bundled-code test](#with-bundled-code-only) runs on Markdown alone. The tests are otherwise unchanged, and so is the code they exercise: the registrar's [per-root loop][loop-263], its [lock][sync-263] and the [merge into an existing window][merge-263] read as in 2026.1.5.
+Building against 2026.3 takes two changes: the bundled XML plugin (`bundledPlugin("com.intellij.xml")`), because 2026.3 moves the XML PSI there, and IntelliJ Platform Gradle Plugin 2.19.0. 2026.3 no longer bundles Velocity, so `main` drops `VelocityInjectionRaceTest`; the [bundled-code test](#with-bundled-code-only) runs on Markdown alone. The tests are otherwise unchanged, and so is the code they exercise: in 2026.3.1 the registrar's [per-root loop][loop-263], its [lock][sync-263] and the [merge into an existing window][merge-263] read as in 2026.1.5. 2026.3.1 changes `InjectionRegistrarImpl` from 2026.3.0.1 by one line, after these.
 
-Measured with `./gradlew test --rerun` in 8 fresh JVMs on `IU-263.7307.353`, OpenJDK 64-Bit Server VM 25.0.4.1+1-b635.79, on the same machine as below, 10 s per stress test. Every run fails the two gap tests and `testStressBaseFirst`, 7 of 8 fail `testDaemonStressBaseFirst`, and the Markdown stress test fails in each JVM where Markdown comes first:
+`bundledRace` on 2026.3.1 ran on OpenJDK 64-Bit Server VM 25.0.5.1+1-b635.102; its results are [above](#reproduce). On `263.8311.164-EAP-CANDIDATE`, the newest build in the IntelliJ snapshots repository (`snapshots()`, `useInstaller = false`), whose IDE reports itself as `IU-263.8311.164`, one run of `bundledRace` gave the same result: 4 of 8 JVMs came out base-first, the stress test missed a root in all 4 (194 to 398 rounds of about 1,200) and the highlighting test in none, and neither did in the 4 base-last JVMs. `LATEST-EAP-SNAPSHOT` resolves to 2026.3.1 itself, and the repository has no build of the next major version.
+
+The whole suite was measured on 2026.3.0.1, with `./gradlew test --rerun` in 8 fresh JVMs on `IU-263.7307.353`, OpenJDK 64-Bit Server VM 25.0.4.1+1-b635.79, on the same machine as below, 10 s per stress test. Every run fails the two gap tests and `testStressBaseFirst`, 7 of 8 fail `testDaemonStressBaseFirst`, and the Markdown stress test fails in each JVM where Markdown comes first:
 
 | | base root first: failing / total | base root last: failing / total |
 |---|---|---|
@@ -57,9 +59,39 @@ No round returned the previous round's file, and after every round the cached fi
 - `highlighting passes in which the annotator missed a root, of 1142 expected:<0> but was:<7>`
 - `rounds of 2572 in which a thread got an injected file missing a root; root order [Markdown, HTML], so the base root Markdown is first expected:<0> but was:<655>`
 
-[loop-263]: https://github.com/JetBrains/intellij-community/blob/463af4a605ab3fa1a8d74fdb82c099ff0f4a9c71/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L317-L339
-[sync-263]: https://github.com/JetBrains/intellij-community/blob/463af4a605ab3fa1a8d74fdb82c099ff0f4a9c71/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L319-L320
-[merge-263]: https://github.com/JetBrains/intellij-community/blob/463af4a605ab3fa1a8d74fdb82c099ff0f4a9c71/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L554-L567
+[loop-263]: https://github.com/JetBrains/intellij-community/blob/dfb83d3bd4a493e25e55aa051aa0293667e72072/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L317-L339
+[sync-263]: https://github.com/JetBrains/intellij-community/blob/dfb83d3bd4a493e25e55aa051aa0293667e72072/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L319-L320
+[merge-263]: https://github.com/JetBrains/intellij-community/blob/dfb83d3bd4a493e25e55aa051aa0293667e72072/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L554-L567
+
+## What the editor shows
+
+```shell
+./gradlew highlightImpact
+```
+
+This runs the four `testHighlightImpact*` tests on the five-root fixture, which `./gradlew test` leaves out. The bundled-code fixture's highlighting misses are too rare to measure this on: none in the 10 base-first JVMs of `bundledRace` on 2026.3.1, nor in the 20 on 2026.3.0.1. The annotator also adds a WARNING with a fixed message, `repro annotator: <root> root`, on one leaf of each root, and a `LocalInspectionTool` registered for every root's language does the same with `repro inspection: <root> root`. After each pass the test reads what the user sees, [`DaemonCodeAnalyzerImpl.getHighlights(document, HighlightSeverity.WARNING, project)`][getHighlights], and the daemon's own state: [`isAllAnalysisFinished(file)`][isAllAnalysisFinished] and [`FileStatusMap.getDirtyTextRange`][getDirtyTextRange] for the injected pass and the inspection pass. After a pass with a root missing it then waits 2 s with no edit, with the daemon's update timer on (tests turn it off), and runs `doHighlighting()` with no edit or restart. Then, on alternate failing passes, it either edits outside the host and highlights with no restart, or restarts the daemon and waits. `-Prepro.impactSeconds=` (default 60) sets the length of the two stress tests. Reports go to `build/impact/`, and the task fails on purpose, in the two base-first tests.
+
+Measured in three runs on 2026.3.1, each of which took 141 s. With the base root first, of 1,498 passes, 43 left a root out of the annotator's or the inspection's warnings. With it last, 0 of 4,465 did.
+
+1. **A missed root's warning vanishes.** In the 16 passes where the annotator missed a root, that root's warning was gone from the markup in all 16. It was never left stale. No pass that annotated every root lost a warning.
+2. **It does not come back on its own.** After all 43 failing passes, `isAllAnalysisFinished` was true and neither pass had a dirty range, as after the 1,455 complete passes. The 2 s wait brought back no warning, and the annotator did not run during it. `doHighlighting()` with no edit brought back none and ran no annotator either. An edit outside the host brought back every annotator warning in 20 of 22 passes, and every inspection warning in 20 of 22. Restarting the daemon and waiting brought back everything in 21 of 21.
+3. **Inspections lose their problem too.** The inspection's warning was missing for a root in 28 passes, in only one of which the annotator also missed a root. So a pass can lose a root's inspection problems and keep its annotations, and the reverse.
+
+The gap tests make the same check deterministically: thread A is paused between the registrar's lock blocks while one pass runs. With the base root first, in each of the three runs, that pass annotated only the base root, and only the base root's annotator and inspection warnings were shown. `isAllAnalysisFinished` was true and neither pass was dirty, after the pass, after the wait and after a `doHighlighting()` with no edit, which ran no annotator. An edit outside the host brought every warning back, except one inspection warning in one run. A restart and a wait brought back everything, in every run. With the base root last, every warning was shown throughout.
+
+**Why, from the platform's source** (2026.3.1). A pass that finishes applies its results to the editor and then marks itself up to date ([`PassExecutorService`][pes-apply]). `markUpToDateIfStillValid` ([`TextEditorHighlightingPass`][mark-up-to-date]) marks it if [`isValid()`][is-valid] holds, and that checks only that the PSI and document stamps are those the pass started with and that the file is valid; nothing checks that the injected file had every root. [`FileStatusMap.markFileUpToDate`][mark-file-up-to-date] then sets that pass's dirty scope to `null` ([L183][set-dirty-null]). With a `null` dirty range, the factories for the injected pass ([`InjectedGeneralHighlightingPassFactory`][ighp-factory-empty]) and the inspection pass ([`LocalInspectionsPassFactory`][lip-factory-empty]) create an `EmptyPass`, so later passes do not run them until an edit or [`restart`][restart] marks the file dirty again.
+
+[getHighlights]: https://github.com/JetBrains/intellij-community/blob/dfb83d3bd4a493e25e55aa051aa0293667e72072/platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/DaemonCodeAnalyzerImpl.java#L264
+[isAllAnalysisFinished]: https://github.com/JetBrains/intellij-community/blob/dfb83d3bd4a493e25e55aa051aa0293667e72072/platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/DaemonCodeAnalyzerImpl.java#L683-L693
+[restart]: https://github.com/JetBrains/intellij-community/blob/dfb83d3bd4a493e25e55aa051aa0293667e72072/platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/DaemonCodeAnalyzerImpl.java#L654
+[getDirtyTextRange]: https://github.com/JetBrains/intellij-community/blob/dfb83d3bd4a493e25e55aa051aa0293667e72072/platform/analysis-impl/src/com/intellij/codeInsight/daemon/impl/FileStatusMap.java#L76-L94
+[mark-file-up-to-date]: https://github.com/JetBrains/intellij-community/blob/dfb83d3bd4a493e25e55aa051aa0293667e72072/platform/analysis-impl/src/com/intellij/codeInsight/daemon/impl/FileStatusMap.java#L166
+[set-dirty-null]: https://github.com/JetBrains/intellij-community/blob/dfb83d3bd4a493e25e55aa051aa0293667e72072/platform/analysis-impl/src/com/intellij/codeInsight/daemon/impl/FileStatusMap.java#L183
+[pes-apply]: https://github.com/JetBrains/intellij-community/blob/dfb83d3bd4a493e25e55aa051aa0293667e72072/platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/PassExecutorService.java#L565-L568
+[mark-up-to-date]: https://github.com/JetBrains/intellij-community/blob/dfb83d3bd4a493e25e55aa051aa0293667e72072/platform/analysis-impl/src/com/intellij/codeHighlighting/TextEditorHighlightingPass.java#L135-L141
+[is-valid]: https://github.com/JetBrains/intellij-community/blob/dfb83d3bd4a493e25e55aa051aa0293667e72072/platform/analysis-impl/src/com/intellij/codeHighlighting/TextEditorHighlightingPass.java#L104-L121
+[ighp-factory-empty]: https://github.com/JetBrains/intellij-community/blob/dfb83d3bd4a493e25e55aa051aa0293667e72072/platform/analysis-impl/src/com/intellij/codeInsight/daemon/impl/InjectedGeneralHighlightingPassFactory.java#L36-L38
+[lip-factory-empty]: https://github.com/JetBrains/intellij-community/blob/dfb83d3bd4a493e25e55aa051aa0293667e72072/platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/LocalInspectionsPassFactory.java#L34-L36
 
 ## Summary
 
@@ -89,7 +121,7 @@ With each thread's whole injection under one test-owned lock, and the base root 
 ./gradlew test
 ```
 
-Gradle needs JDK 21. [`mise.toml`](mise.toml) pins JBR 21.0.11, which the figures here ran Gradle on. The tests themselves run on the IDE's bundled runtime, JBR 25.0.4.
+Gradle needs JDK 21. [`mise.toml`](mise.toml) pins JBR 21.0.11, which the figures here ran Gradle on. The tests themselves run on the IDE's bundled runtime, JBR 25.0.5.1 on 2026.3.1.
 
 `./gradlew test` fails on purpose, and the failures are the bug. Gradle caching is on, so pass `--rerun` to run again; each run is a fresh JVM, with a new root order. Each test prints its report with a `REPRO` prefix and writes it to `build/repro/`. The stress tests run for 10 s each; `-Prepro.stressSeconds=`, `-Prepro.stressThreads=` (default 8) and `-Prepro.daemonSeconds=` change that.
 
@@ -105,6 +137,8 @@ Gradle needs JDK 21. [`mise.toml`](mise.toml) pins JBR 21.0.11, which the figure
 | [`testDaemonStressBaseFirst`][test-daemon-stress] | **fails** in most runs | no pause: edit the host file, then `doHighlighting()`, pass after pass |
 | [`testDaemonStressBaseLast`][test-daemon-stress-last] | passes | its control, with the base root last |
 | [`MarkdownInjectionRaceTest`][test-bundled] | **fails** in JVMs where the base root comes first | [bundled code only](#with-bundled-code-only): the same stress and daemon tests, base first and base last, on a Java string literal under `// language=Markdown`, each skipped in a JVM whose order is the other one, and `testCommentInjectionGivesAMultiRootTemplateFile`, which checks the fixture |
+| [`testHighlightImpactBaseFirst`][test-impact], [`testHighlightImpactBaseLast`][test-impact-last] | base first **fails**; not run by `test` | [what the editor shows](#what-the-editor-shows): the daemon stress test, reading the editor's warnings and the daemon's state after each pass; run by `highlightImpact` |
+| [`testHighlightImpactOfTheGap`][test-impact-gap], [`testHighlightImpactOfTheGapBaseLast`][test-impact-gap-last] | base first **fails**; not run by `test` | the highlighting gap test and its control, then the same reads after the pass, a wait, a pass with no edit, an edit and a restart |
 
 The failures from one run (root order `[Repro2, Repro4, Repro0, Repro1, Repro3]`):
 
@@ -281,3 +315,7 @@ Line links are to 2026.1.5 (`b1b4aca3`) and to `master` at `547df726`. The code 
 [test-daemon-stress]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L177
 [test-daemon-stress-last]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L179
 [test-bundled]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/BundledTemplateInjectionRaceTest.kt
+[test-impact]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L183
+[test-impact-last]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L185
+[test-impact-gap]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L187
+[test-impact-gap-last]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L189
