@@ -26,13 +26,15 @@ fun Test.passReproProperties(outputDir: File) {
     // The tests write their reports here.
     systemProperty("repro.outputDir", outputDir.absolutePath)
     // Stress sizes, for example -Prepro.stressSeconds=300
-    for (name in listOf("repro.stressSeconds", "repro.stressThreads", "repro.daemonSeconds")) {
+    for (name in listOf("repro.stressSeconds", "repro.stressThreads", "repro.daemonSeconds", "repro.impactSeconds")) {
         providers.gradleProperty(name).orNull?.let { systemProperty(name, it) }
     }
 }
 
 tasks.test {
     passReproProperties(layout.buildDirectory.dir("repro").get().asFile)
+    // The highlightImpact task runs these.
+    filter.excludeTestsMatching("*.testHighlightImpact*")
     testLogging {
         events("passed", "failed", "skipped")
         showStandardStreams = true
@@ -113,6 +115,25 @@ tasks.register("bundledRace") {
             baseFirst == 0 -> throw GradleException(
                 "no JVM came out with the base root first, so this run cannot show the race either way; run ./gradlew bundledRace again"
             )
+        }
+    }
+}
+
+// highlightImpact: what the editor shows after a pass that missed a root, on the five-root fixture, base first and last.
+intellijPlatformTesting.testIde.register("highlightImpact") {
+    task {
+        passReproProperties(layout.buildDirectory.dir("impact").get().asFile)
+        useJUnit()
+        testClassesDirs = tasks.test.get().testClassesDirs
+        classpath = tasks.test.get().classpath
+        dependsOn("prepareTestSandbox")
+        filter.includeTestsMatching("*.InjectedRootsRaceTest.testHighlightImpact*")
+        outputs.upToDateWhen { false }
+        testLogging {
+            events("passed", "failed", "skipped")
+            showStandardStreams = true
+            exceptionFormat = TestExceptionFormat.FULL
+            showStackTraces = false
         }
     }
 }
