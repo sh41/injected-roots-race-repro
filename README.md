@@ -6,6 +6,8 @@ Minimal reproduction for an IntelliJ Platform race, on IntelliJ IDEA 2026.1.5 (`
 
 **Symptom.** When two threads inject the same host at once, and the injected language's view provider has more than one root (a `TemplateLanguageFileViewProvider`), one thread can get back an injected file whose view provider has only some of its roots: `viewProvider.getPsi(language)` returns `null` for the others, and `getAllFiles()` leaves them out. A highlighting pass that gets such a file runs no annotator on the missing roots, so that pass's results lack their highlighting. The file is complete again once the first thread finishes. In the [Elixir plugin](https://github.com/intellij-elixir/intellij-elixir) this shows up as rare CI flakes: a template sigil's injected Elixir gets no annotator run although the injection itself ran.
 
+**With bundled code only** ([detail](#with-bundled-code-only)). No test language or injector is needed. IntelliLang's `// language=Markdown` or `// language=VTL` comment above a Java string literal injects a bundled template language whose injected file has two roots, the language's own and HTML, in a `MultipleRootsInjectedFileViewProvider.Template`. In JVMs where the base root comes first, 8 threads injecting that literal at once get a file with no HTML root in 19% (Markdown) and 31% (Velocity) of rounds, in every such JVM; in JVMs where it comes last, in none. A missed root logs nothing, so a run leaves nothing in `idea.log` to collect.
+
 **In this repro** (a five-root template language injected into the text of one XML tag; [full results](#results)):
 
 | | base root first in the loop | base root last in the loop |
@@ -43,6 +45,7 @@ Gradle needs JDK 21. [`mise.toml`](mise.toml) pins JBR 21.0.11, which the figure
 | [`testStressBaseLast`][test-stress-last] | passes | the control: the same, with the base root last |
 | [`testDaemonStressBaseFirst`][test-daemon-stress] | **fails** in most runs | no pause: edit the host file, then `doHighlighting()`, pass after pass |
 | [`testDaemonStressBaseLast`][test-daemon-stress-last] | passes | its control, with the base root last |
+| [`MarkdownInjectionRaceTest`][test-bundled] and [`VelocityInjectionRaceTest`][test-bundled] | **fail** in JVMs where the base root comes first | [bundled code only](#with-bundled-code-only): `testStress`, `testStressSerialised` and `testDaemonStress` on a Java string literal under `// language=Markdown` or `// language=VTL`, and `testCommentInjectionGivesAMultiRootTemplateFile`, which checks the fixture |
 
 The failures from one run (root order `[Repro2, Repro4, Repro0, Repro1, Repro3]`):
 
@@ -67,6 +70,46 @@ a lock-free reader of the host's injected documents, during the pause: nothing p
 thread A, after the pause, got ReproFile(Repro3)@60b8d841 with every root
 thread B got ReproFile(Repro3)@60b8d841 with every root; the file thread A returns: true
 ```
+
+## With bundled code only
+
+[`BundledTemplateInjectionRaceTest`][test-bundled] uses no test language and no test injector. It opens this Java file:
+
+```java
+class Host {
+    int pad = 0;
+    void render() {
+        // language=Markdown
+        String template = "# Hello <b>name</b>";
+    }
+}
+```
+
+The comment is IntelliLang's: the Java plugin's language-injection module injects the named language into the literal. Markdown's file view provider, `DefaultMarkdownFileViewProvider` in the bundled Markdown plugin, is a `TemplateLanguageFileViewProvider` with two roots, Markdown as the base and HTML as the template data language, so the injected file's view provider is `MultipleRootsInjectedFileViewProvider$Template` with a `MarkdownFile` root and an `HtmlFileImpl` root; `testCommentInjectionGivesAMultiRootTemplateFile` checks that. `VelocityInjectionRaceTest` does the same with `// language=VTL` over `"#if($name)<b>Hello, $name</b>#end"`: the bundled Velocity plugin's `VtlFileViewProvider` gives a `VtlFile` root and an `HtmlFileImpl` root. The build adds the bundled plugins `com.intellij.java`, `org.intellij.plugins.markdown` and `com.intellij.velocity`.
+
+The tests are the stress tests above, on the string literal: 8 threads injecting it at once after each edit (`testStress`), the same with each injection under a test-owned lock (`testStressSerialised`), and `doHighlighting()` after each edit (`testDaemonStress`), with an annotator registered for both roots to record which it ran on. The base root's place in the loop can no longer be chosen, since the language and its template data language are the plugins'. It is the JVM's own `HashSet` order of the two languages, which each report records, so JVMs where it comes last are the control. The deterministic gap tests need a test-owned file class, since their pause is an override of `getViewProvider()`, and have no bundled-code form: no other test-owned code runs between the registrar's lock blocks.
+
+Measured on IntelliJ IDEA 2026.1.5 as [below](#results), Markdown in 8 fresh JVMs and Velocity in 18, 10 s per test:
+
+| | base root first: failing / total | base root last: failing / total |
+|---|---|---|
+| Markdown, JVMs | 6 | 2 |
+| Markdown, 8 threads at once | 3,686 / 19,135 rounds (19.3%), in 6 of 6 JVMs | 0 / 7,471 |
+| Markdown, the same, serialised | 0 / 15,881 | 0 / 6,383 |
+| Markdown, `doHighlighting()` | 9 / 5,538 passes, in 4 of 6 JVMs | 0 / 2,042 |
+| Velocity, JVMs | 10 | 8 |
+| Velocity, 8 threads at once | 12,091 / 39,399 rounds (30.7%), in 10 of 10 JVMs | 0 / 33,020 |
+| Velocity, the same, serialised | 0 / 35,773 | 0 / 33,442 |
+| Velocity, `doHighlighting()` | 13 / 9,050 passes, in 7 of 10 JVMs | 0 / 8,174 |
+
+The two languages' orders are independent: in one JVM Markdown came first and Velocity last. Every missing set was `[HTML]`, and every failing stress run first failed within its first 7 rounds. No round returned the previous round's file, and after every round the cached file had both roots. A failing run reads:
+
+- `rounds of 4326 in which a thread got an injected file missing a root; root order [Markdown, HTML], so the base root Markdown is first expected:<0> but was:<1242>`
+- `highlighting passes in which the annotator missed a root, of 861; root order [Markdown, HTML], so the base root Markdown is first expected:<0> but was:<6>`
+
+The Velocity figures are 10 JVMs of `--tests '*VelocityInjectionRaceTest*'` and 8 of the whole suite; the Markdown figures, the 8 of the whole suite.
+
+**No IDE logs.** Nothing the platform runs notices a missing root, so a missed pass logs nothing. In the test runs above, `idea.log` holds no line about injection or the missing roots; its only warning, in one run, is a slow workspace-model listener at startup. In a running IDE the effect is a highlighting pass that runs no annotator on the missing root, at about the per-pass rates above, so there is no IDE log to send and no reliable way to show it by hand.
 
 ## The fixture
 
@@ -178,3 +221,4 @@ Line links are to 2026.1.5 (`b1b4aca3`) and to `master` at `547df726`. The code 
 [test-stress-last]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L175
 [test-daemon-stress]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L177
 [test-daemon-stress-last]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/InjectedRootsRaceTest.kt#L179
+[test-bundled]: src/test/kotlin/com/github/sh41/injectedrootsracerepro/BundledTemplateInjectionRaceTest.kt
