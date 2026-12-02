@@ -1,6 +1,6 @@
 # A thread can get a multi-root injected file before its other roots are attached
 
-Minimal reproduction for an IntelliJ Platform race, on IntelliJ IDEA 2026.1.5 (`IU-261.27258.48`). Built from the [IntelliJ Platform Plugin Template](https://github.com/JetBrains/intellij-platform-plugin-template).
+Minimal reproduction for an IntelliJ Platform race, on IntelliJ IDEA 2026.1.5 (`IU-261.27258.48`). Built from the [IntelliJ Platform Plugin Template](https://github.com/JetBrains/intellij-platform-plugin-template). The `2026.3` branch builds the same tests against IntelliJ IDEA 2026.3.0.1 (`IU-263.7307.353`), where they fail the same way; its README gives those results.
 
 ## Summary
 
@@ -85,7 +85,7 @@ class Host {
 }
 ```
 
-The comment is IntelliLang's: the Java plugin's language-injection module injects the named language into the literal. Markdown's file view provider, `DefaultMarkdownFileViewProvider` in the bundled Markdown plugin, is a `TemplateLanguageFileViewProvider` with two roots, Markdown as the base and HTML as the template data language, so the injected file's view provider is `MultipleRootsInjectedFileViewProvider$Template` with a `MarkdownFile` root and an `HtmlFileImpl` root; `testCommentInjectionGivesAMultiRootTemplateFile` checks that. `VelocityInjectionRaceTest` does the same with `// language=VTL` over `"#if($name)<b>Hello, $name</b>#end"`: the bundled Velocity plugin's `VtlFileViewProvider` gives a `VtlFile` root and an `HtmlFileImpl` root. The build adds the bundled plugins `com.intellij.java`, `org.intellij.plugins.markdown` and `com.intellij.velocity`.
+The comment is IntelliLang's: the Java plugin's language-injection module injects the named language into the literal. Markdown's file view provider, `DefaultMarkdownFileViewProvider` in the bundled Markdown plugin, is a `TemplateLanguageFileViewProvider` with two roots, Markdown as the base and HTML as the template data language, so the injected file's view provider is `MultipleRootsInjectedFileViewProvider$Template` with a `MarkdownFile` root and an `HtmlFileImpl` root; `testCommentInjectionGivesAMultiRootTemplateFile` checks that. `VelocityInjectionRaceTest` does the same with `// language=VTL` over `"#if($name)<b>Hello, $name</b>#end"`: the bundled Velocity plugin's `VtlFileViewProvider` gives a `VtlFile` root and an `HtmlFileImpl` root. The build adds the bundled plugins `com.intellij.java`, `org.intellij.plugins.markdown` and `com.intellij.velocity`. 2026.3 no longer bundles Velocity, so on the `2026.3` branch the test runs on Markdown alone.
 
 The tests are the stress tests above, on the string literal: 8 threads injecting it at once after each edit (`testStress`), the same with each injection under a test-owned lock (`testStressSerialised`), and `doHighlighting()` after each edit (`testDaemonStress`), with an annotator registered for both roots to record which it ran on. The base root's place in the loop can no longer be chosen, since the language and its template data language are the plugins'. It is the JVM's own `HashSet` order of the two languages, which each report records, so JVMs where it comes last are the control. The deterministic gap tests need a test-owned file class, since their pause is an override of `getViewProvider()`, and have no bundled-code form: no other test-owned code runs between the registrar's lock blocks.
 
