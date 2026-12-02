@@ -1,6 +1,35 @@
 # A thread can get a multi-root injected file before its other roots are attached
 
-Minimal reproduction for an IntelliJ Platform race, on IntelliJ IDEA 2026.1.5 (`IU-261.27258.48`). Built from the [IntelliJ Platform Plugin Template](https://github.com/JetBrains/intellij-platform-plugin-template).
+Minimal reproduction for an IntelliJ Platform race. Built from the [IntelliJ Platform Plugin Template](https://github.com/JetBrains/intellij-platform-plugin-template). This branch, `2026.3`, builds against IntelliJ IDEA 2026.3.0.1 (`IU-263.7307.353`), and [the next section](#on-intellij-idea-20263) gives its results. The rest of this README is the 2026.1.5 (`IU-261.27258.48`) record from `main`, whose source links are to 2026.1.5.
+
+## On IntelliJ IDEA 2026.3
+
+Building against 2026.3.0.1 takes two changes: the bundled XML plugin (`bundledPlugin("com.intellij.xml")`), because 2026.3 moves the XML PSI there, and IntelliJ Platform Gradle Plugin 2.19.0. 2026.3 no longer bundles Velocity, so this branch drops `VelocityInjectionRaceTest`; the [bundled-code test](#with-bundled-code-only) runs on Markdown alone. The tests are otherwise unchanged, and so is the code they exercise: the registrar's [per-root loop][loop-263], its [lock][sync-263] and the [merge into an existing window][merge-263] read as in 2026.1.5.
+
+Measured with `./gradlew test --rerun` in 8 fresh JVMs on `IU-263.7307.353`, OpenJDK 64-Bit Server VM 25.0.4.1+1-b635.79, on the same machine as below, 10 s per stress test. Every run fails the two gap tests and `testStressBaseFirst`, 7 of 8 fail `testDaemonStressBaseFirst`, and the Markdown `testStress` fails in each JVM where Markdown comes first:
+
+| | base root first: failing / total | base root last: failing / total |
+|---|---|---|
+| gap, thread B | 8 of 8 JVMs get a file with 1 of its 5 roots | 8 of 8 get every root |
+| gap, `doHighlighting()` | 8 of 8 annotate 1 of the 5 roots | 8 of 8 annotate every root |
+| 8 threads at once | 5,330 / 16,559 rounds (32.2%), in 8 of 8 JVMs, first in round 1 or 2 | 0 / 38,978 |
+| the same, serialised | 0 / 30,139 | |
+| `doHighlighting()` after each edit | 27 / 8,500 passes, in 7 of 8 JVMs | 0 / 7,525 |
+| Markdown, JVMs | 3 | 5 |
+| Markdown, 8 threads at once | 1,993 / 7,618 rounds (26.2%), in 3 of 3 JVMs | 0 / 12,001 |
+| Markdown, the same, serialised | 0 / 5,955 | 0 / 9,924 |
+| Markdown, `doHighlighting()` | 3 / 2,309 passes, in 2 of 3 JVMs | 0 / 3,672 |
+
+No round returned the previous round's file, and after every round the cached file had every root. `idea.log` again holds nothing about injection; its warnings are from startup and the test environment. From one run:
+
+- `a thread that injects the host while another thread's registrar is between its lock blocks should get an injected file with a root for every language, but it got ReproFile(Repro0)@7a7db37e, with no root for [Repro1, Repro2, Repro3, Repro4]; root order [Repro0, Repro1, Repro2, Repro3, Repro4], base Repro0`
+- `rounds of 1876 in which a thread got an injected file missing a root expected:<0> but was:<628>`
+- `highlighting passes in which the annotator missed a root, of 1142 expected:<0> but was:<7>`
+- `rounds of 2572 in which a thread got an injected file missing a root; root order [Markdown, HTML], so the base root Markdown is first expected:<0> but was:<655>`
+
+[loop-263]: https://github.com/JetBrains/intellij-community/blob/463af4a605ab3fa1a8d74fdb82c099ff0f4a9c71/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L317-L339
+[sync-263]: https://github.com/JetBrains/intellij-community/blob/463af4a605ab3fa1a8d74fdb82c099ff0f4a9c71/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L319-L320
+[merge-263]: https://github.com/JetBrains/intellij-community/blob/463af4a605ab3fa1a8d74fdb82c099ff0f4a9c71/platform/analysis-impl/src/com/intellij/psi/impl/source/tree/injected/InjectionRegistrarImpl.java#L554-L567
 
 ## Summary
 
