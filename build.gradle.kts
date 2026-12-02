@@ -26,15 +26,16 @@ fun Test.passReproProperties(outputDir: File) {
     // The tests write their reports here.
     systemProperty("repro.outputDir", outputDir.absolutePath)
     // Stress sizes, for example -Prepro.stressSeconds=300
-    for (name in listOf("repro.stressSeconds", "repro.stressThreads", "repro.daemonSeconds", "repro.impactSeconds")) {
+    for (name in listOf("repro.stressSeconds", "repro.stressThreads", "repro.daemonSeconds", "repro.impactSeconds", "repro.probeSizes", "repro.probeSeconds")) {
         providers.gradleProperty(name).orNull?.let { systemProperty(name, it) }
     }
 }
 
 tasks.test {
     passReproProperties(layout.buildDirectory.dir("repro").get().asFile)
-    // The highlightImpact task runs these.
+    // The highlightImpact and gapProbe tasks run these.
     filter.excludeTestsMatching("*.testHighlightImpact*")
+    filter.excludeTestsMatching("*.MarkdownGapProbeTest")
     testLogging {
         events("passed", "failed", "skipped")
         showStandardStreams = true
@@ -134,6 +135,23 @@ intellijPlatformTesting.testIde.register("highlightImpact") {
             showStandardStreams = true
             exceptionFormat = TestExceptionFormat.FULL
             showStackTraces = false
+        }
+    }
+}
+
+// gapProbe: how long the bundled Markdown injection's gap is, and how often the daemon's injections meet it.
+intellijPlatformTesting.testIde.register("gapProbe") {
+    task {
+        passReproProperties(layout.buildDirectory.dir("gap-probe").get().asFile)
+        useJUnit()
+        testClassesDirs = tasks.test.get().testClassesDirs
+        classpath = tasks.test.get().classpath
+        dependsOn("prepareTestSandbox")
+        filter.includeTestsMatching("*.MarkdownGapProbeTest")
+        outputs.upToDateWhen { false }
+        testLogging {
+            events("passed", "failed", "skipped")
+            showStandardStreams = true
         }
     }
 }
