@@ -15,7 +15,9 @@ import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiLanguageInjectionHost
 import com.intellij.psi.util.PsiTreeUtil
-import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.testFramework.fixtures.LightPlatformCodeInsightFixture4TestCase
+import org.junit.Assume
+import org.junit.Test
 import java.io.File
 import java.time.LocalDateTime
 import java.util.concurrent.Callable
@@ -32,7 +34,7 @@ abstract class BundledTemplateInjectionRaceTest(
     private val languageId: String,
     /** The string literal's content, without quotes; its first five characters find the host. */
     private val template: String,
-) : BasePlatformTestCase() {
+) : LightPlatformCodeInsightFixture4TestCase() {
 
     private val reportPrefix = languageId.lowercase()
 
@@ -81,6 +83,7 @@ abstract class BundledTemplateInjectionRaceTest(
         }
     }
 
+    @Test
     fun testCommentInjectionGivesAMultiRootTemplateFile() {
         val injected = injectedFiles(host()).single()
         report("$reportPrefix-fixture", listOf(
@@ -93,11 +96,54 @@ abstract class BundledTemplateInjectionRaceTest(
         assertEquals("roots", 2, injected.viewProvider.allFiles.size)
     }
 
-    fun testStress() = stress("$reportPrefix-stress", serialise = false)
+    @Test
+    fun testStressBaseFirst() {
+        assumeBaseRoot(first = true)
+        stress("$reportPrefix-stress-base-first", serialise = false)
+    }
 
-    fun testStressSerialised() = stress("$reportPrefix-stress-serialised", serialise = true)
+    @Test
+    fun testStressBaseFirstSerialised() {
+        assumeBaseRoot(first = true)
+        stress("$reportPrefix-stress-base-first-serialised", serialise = true)
+    }
 
-    fun testDaemonStress() {
+    @Test
+    fun testStressBaseLast() {
+        assumeBaseRoot(first = false)
+        stress("$reportPrefix-stress-base-last", serialise = false)
+    }
+
+    @Test
+    fun testDaemonStressBaseFirst() {
+        assumeBaseRoot(first = true)
+        daemonStress("$reportPrefix-daemon-stress-base-first")
+    }
+
+    @Test
+    fun testDaemonStressBaseLast() {
+        assumeBaseRoot(first = false)
+        daemonStress("$reportPrefix-daemon-stress-base-last")
+    }
+
+    /**
+     * The base root's place in the loop is this JVM's `HashSet` order, not the test's choice, so a test that needs one
+     * place is skipped in a JVM that has the other, rather than passing for the wrong reason.
+     */
+    private fun assumeBaseRoot(first: Boolean) {
+        val isFirst = order.first() == base
+        val why = if (isFirst) {
+            "the base root ${base.id} is first, so this JVM has the gap; this control needs it last"
+        } else {
+            "the base root ${base.id} is last, so this JVM has no gap; the race needs it first"
+        }
+        val skip = "root order ${ids(order)}: $why. Run again, or run `./gradlew bundledRace`, which runs this class in several fresh JVMs"
+        // Gradle's console shows a skip but not its reason.
+        if (isFirst != first) System.err.println("SKIPPED ${getName()}: $skip")
+        Assume.assumeTrue(skip, isFirst == first)
+    }
+
+    private fun daemonStress(name: String) {
         myFixture.doHighlighting()
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(DAEMON_SECONDS)
         var passes = 0
@@ -117,7 +163,7 @@ abstract class BundledTemplateInjectionRaceTest(
                 missingSets.merge(ids(notAnnotated), 1, Int::plus)
             }
         }
-        report("$reportPrefix-daemon-stress", listOf(
+        report(name, listOf(
             "$DAEMON_SECONDS s",
             "passes $passes, passes with a root not annotated $failing, first at pass ${first ?: "-"}",
             "roots not annotated: $missingSets",
