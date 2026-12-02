@@ -12,6 +12,10 @@ dependencies {
     // IntelliJ Platform Gradle Plugin Dependencies Extension - read more: https://plugins.jetbrains.com/docs/intellij/tools-intellij-platform-gradle-plugin-dependencies-extension.html
     intellijPlatform {
         intellijIdea("2026.1.5")
+        // The bundled-code tests: IntelliLang's Java comment injection, and two template languages.
+        bundledPlugin("com.intellij.java")
+        bundledPlugin("com.intellij.velocity")
+        bundledPlugin("org.intellij.plugins.markdown")
         testFramework(TestFrameworkType.Platform)
     }
 }
